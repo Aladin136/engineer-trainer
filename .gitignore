@@ -1,0 +1,21 @@
+# OS / temp
+.DS_Store
+*.tmp
+*.log
+__deltest.txt
+__b.txt
+
+# Секреты и окружение
+.env
+**/.env
+
+# Сборка фронтенда
+trainer/frontend/node_modules/
+trainer/frontend/dist/
+
+# Go-бинарники
+trainer/backend/trainer-bin
+trainer/backend/*.exe
+
+# Скретч-папка агента
+outputs/

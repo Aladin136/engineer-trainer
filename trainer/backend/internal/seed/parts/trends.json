@@ -1,0 +1,144 @@
+[
+  {
+    "directionSlug": "trends",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Почему в 2025-2026 Virtual Threads — один из топовых вопросов на Java-собесах?",
+    "referenceAnswer": "Loom стал GA в Java 21 (LTS), которую массово внедряют, поэтому интервьюеры проверяют понимание модели 'поток на запрос' без реактивной сложности, отличие виртуальных от платформенных потоков, проблему pinning, влияние на ThreadLocal и пулы. Ожидают, что senior умеет объяснить, когда Loom заменяет реактивный стек, а когда нет (CPU-bound), и как мигрировать существующий блокирующий код.",
+    "explanation": "## Virtual Threads (Project Loom): почему это топ-1 тема 2025–2026\n\nJava 21 (LTS) с Virtual Threads стала стандартом де-факто для senior-позиций в 2025–2026. По данным BellSoft: 45% разработчиков уже перешли на Java 21, ещё 35% планируют в течение 2025 года.\n\n### Ключевые концепции\n\n- **Platform Thread** (OS-поток): ~1MB стека, управляется ОС, создание ~1мс. Максимум ~10K потоков.\n- **Virtual Thread**: несколько KB стека, управляется JVM, создание ~1мкс. Можно запустить миллионы.\n\n```java\n// Традиционный подход — thread pool\nExecutorService pool = Executors.newFixedThreadPool(200);\n\n// Virtual Threads — по потоку на запрос\nExecutorService vt = Executors.newVirtualThreadPerTaskExecutor();\ntry (var executor = vt) {\n    executor.submit(() -> {\n        // блокирующий вызов — VT паркуется, освобождая platform thread\n        String result = jdbcCall();\n        return result;\n    });\n}\n```\n\n### Когда Virtual Threads выигрывают vs проигрывают\n\n| Сценарий | Результат |\n|---|---|\n| I/O-bound (HTTP, JDBC, Kafka) | Выигрыш — поток паркуется без блокировки OS-потока |\n| CPU-bound вычисления | Без выигрыша — VT всё равно занимает platform thread |\n| `synchronized` блоки | **Pinning** — VT прикрепляется к platform thread |\n| ThreadLocal в пулах | Утечки — VT создаётся на каждый запрос, ThreadLocal не сбрасывается |\n\n### Pinning — главная ловушка\n\nVirtual Thread «прикалывается» к platform thread при выполнении `synchronized` метода или native вызова. Решение: заменить `synchronized` на `ReentrantLock`.",
+    "options": [],
+    "tags": ["java21", "loom", "trends"],
+    "followUps": [
+      {
+        "question": "Когда Loom НЕ помогает?",
+        "answer": "Virtual Threads не помогают для CPU-bound задач: они не добавляют параллелизма сверх числа физических ядер. Также они неэффективны при использовании `synchronized` блоков (pinning к platform thread) и при активном применении ThreadLocal в пулах (каждый VT создаётся заново, ThreadLocal не очищается автоматически). Для CPU-интенсивных задач по-прежнему нужны обычные потоки с размером пула = числу ядер."
+      },
+      {
+        "question": "Что меняется в дизайне пулов соединений?",
+        "answer": "С Virtual Threads рекомендуется отказаться от больших пулов потоков и использовать `newVirtualThreadPerTaskExecutor()`. Однако пулы соединений к БД (HikariCP) всё равно нужны — БД имеет ограничение на число одновременных соединений. При большом числе VT, обращающихся к БД, нужно ограничить размер пула соединений (например, 20–50), иначе возможно перегрузить PostgreSQL. Это новый trade-off: больше VT != больше параллелизма на уровне БД."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как наличие AI-ассистентов изменило технические собеседования в 2025-2026?",
+    "referenceAnswer": "Часть компаний (напр. крупные tech) ввели AI-assisted раунды, где можно пользоваться ассистентом, смещая акцент с запоминания синтаксиса на постановку задачи, ревью и критику сгенерированного кода, дизайн и обоснование решений. Параллельно усилились live-секции с прокторингом против читинга и упор на system design, где AI меньше помогает. Senior/architect всё чаще оценивают по способности рассуждать о trade-offs, а не писать boilerplate.",
+    "explanation": "## AI-assisted собеседования: новый формат 2025–2026\n\n### Кто ввёл AI-enabled coding\n\n- **Meta** (октябрь 2025): один coding-раунд заменён на «AI-enabled coding» — кандидат выбирает AI (GPT/Claude/Gemini/Llama)\n- **Canva** (июнь 2025): ожидают использование Copilot/Cursor/Claude\n- **Google**: тестирует AI-assisted формат\n- **HackerRank**: платформа обновлена с AI copilot + транскрипт использования\n\n### Что оценивают при AI-enabled coding\n\n| Критерий | Описание |\n|---|---|\n| **Problem decomposition** | Как формулируете задачу для AI? Точность prompt'а |\n| **Code review** | Умеете ли найти ошибки в AI-коде? |\n| **Verification** | Добавляете ли тесты, проверяете edge cases? |\n| **Communication** | Объясняете ли своё reasoning? |\n\n### Что усилилось в ответ на AI\n\n- **System Design** — здесь AI помогает мало; акцент на trade-offs, observability, FinOps\n- **Live coding с прокторингом** — для проверки честности\n- **Behavioral STAR** — для Architect-уровня вес вырос\n- **Technical Deep Dive** — разбор реального проекта из опыта кандидата\n\n### Как готовиться к AI-assisted раунду\n\n1. Практикуйте декомпозицию задачи и написание точных промптов\n2. Научитесь критически оценивать AI-код (баги, edge cases, production-readiness)\n3. Всегда добавляйте тесты к AI-сгенерированному коду\n4. Объясняйте, зачем просите у AI каждый конкретный шаг",
+    "options": [],
+    "tags": ["ai", "interview-format", "trends"],
+    "followUps": [
+      {
+        "question": "Как готовиться к AI-assisted раунду?",
+        "answer": "Практикуйтесь решать задачи с Claude/Copilot вслух: формулируйте задачу точно, оценивайте предложенный код на корректность и edge cases, добавляйте тесты. Важно уметь объяснить интервьюеру: «Я попросил AI сгенерировать skeleton, потому что...», «Я изменил этот фрагмент, потому что AI не учёл...». Оценивается ваше рассуждение и критическое мышление, а не скорость написания кода."
+      },
+      {
+        "question": "Почему system design устойчив к AI-читингу?",
+        "answer": "System Design требует контекстного принятия решений: учёта специфических требований, trade-offs между стоимостью и производительностью, объяснения почему именно такой выбор в данном контексте. AI может предложить шаблонный ответ, но не может заменить живое обсуждение с интервьюером, который задаёт уточняющие вопросы и меняет требования в процессе. Именно поэтому все крупные компании сохранили или усилили system design раунды."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Что нового ожидают в System Design секциях в 2025-2026 помимо классики?",
+    "referenceAnswer": "Помимо классических кейсов всё чаще требуют закладывать observability (метрики/трейсинг/SLO) и cost/FinOps-мышление: оценка стоимости решения, экономичный выбор хранилищ и трафика, autoscaling. Растёт спрос на дизайн систем с AI/ML-компонентами (векторные БД, инференс, очереди на GPU), на надёжность (graceful degradation, multi-region) и на data-intensive паттерны (CDC, event sourcing, streaming).",
+    "explanation": "## System Design 2025–2026: новые требования\n\n### Классика остаётся базой\n\nURL shortener, chat, rate limiter, news feed, payment system — по-прежнему спрашивают. Но теперь ожидается **расширенный фрейм** для каждого кейса:\n\n```\nТрадиционный фрейм:\n  Requirements → High-level design → Data model → Scale\n\nФрейм 2025–2026:\n  Requirements → Capacity estimation → High-level design\n  → Data model → Bottlenecks → Observability → Cost/FinOps\n```\n\n### Observability — теперь обязательно\n\nИнтервьюер ожидает услышать: «Для мониторинга сервиса я добавлю Prometheus-метрики (RED: rate, errors, duration), distributed tracing через OpenTelemetry с корреляцией по trace_id, и настрою SLO: p99 latency < 200ms, availability 99.9%.»\n\n### FinOps-мышление для Architect\n\n```\nВопросы, которые нужно задать себе при дизайне:\n- Какова стоимость хранения 1TB в S3 vs RDS vs DynamoDB?\n- Когда выгоднее Spot Instances vs On-demand?\n- Как autoscaling влияет на cost при разных паттернах нагрузки?\n- Что дороже: egress трафик или хранение?\n```\n\n### Новые кейсы с AI/ML\n\n- **RAG-система**: vector DB (Pinecone, pgvector), chunking стратегия, re-ranking\n- **LLM inference**: GPU-очереди, rate limiting по токенам, кэширование промптов\n- **Recommendation system**: feature store, embedding serving, A/B testing\n\n### Паттерны data-intensive систем\n\nCDC (Debezium + Kafka), Event Sourcing, CQRS, Streaming (Kafka Streams, Flink) — стандартные ожидания от Architect-уровня.",
+    "options": [],
+    "tags": ["system-design", "finops", "trends"],
+    "followUps": [
+      {
+        "question": "Как встроить FinOps в дизайн?",
+        "answer": "При каждом архитектурном решении называйте стоимостные последствия: «Использую S3 для хранения логов вместо EBS — это снизит стоимость в 10–20 раз. Для горячих данных (последние 7 дней) держу в RDS, холодные архивирую в S3 Glacier.» Также упомяните: Reserved Instances для предсказуемой нагрузки, Spot для batch-обработки, autoscaling с правильными метриками чтобы не держать лишние поды в ночное время."
+      },
+      {
+        "question": "Что спрашивают про векторные БД?",
+        "answer": "Типичные вопросы: как работает approximate nearest neighbor search (HNSW, IVF алгоритмы), в чём разница между pgvector (расширение PostgreSQL) и Pinecone/Weaviate (специализированные), как выбрать размерность эмбеддинга (trade-off: точность vs стоимость хранения), как организовать hybrid search (векторный + полнотекстовый). Для Architect-уровня также: как обновлять вектора при изменении документов (re-indexing стратегия)."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какая версия Java сейчас де-факто 'минимум' для senior-вакансий в 2025-2026?",
+    "referenceAnswer": "Рынок сместился: Java 17 и особенно 21 (LTS с Virtual Threads, records, pattern matching) считаются базовым ожиданием, а Java 8 — легаси.",
+    "explanation": "## Java-версии на рынке 2025–2026\n\nПо данным BellSoft Java Developer Survey 2024–2025:\n- Java 21: 45% разработчиков уже используют\n- Java 17: 35% — второй по популярности LTS\n- Java 11: 15% — постепенно уходит\n- Java 8: <5% — только legacy проекты\n\n### Что принесли LTS-версии\n\n**Java 17 (2021, LTS)**\n- Sealed classes\n- Records (иммутабельные data-классы)\n- Pattern matching `instanceof`\n- Text blocks\n\n**Java 21 (2023, LTS)**\n- **Virtual Threads (Project Loom)** — GA\n- Pattern matching в switch\n- Record patterns\n- SequencedCollections\n- Structured Concurrency (preview)\n\n```java\n// Records — Java 17+\nrecord Point(int x, int y) {}\n\n// Pattern matching в switch — Java 21\nString format(Object obj) {\n    return switch (obj) {\n        case Integer i -> \"int: \" + i;\n        case String s when s.length() > 10 -> \"long string\";\n        case String s -> \"short string: \" + s;\n        default -> \"other\";\n    };\n}\n\n// Virtual Threads — Java 21\ntry (var executor = Executors.newVirtualThreadPerTaskExecutor()) {\n    executor.submit(() -> processRequest());\n}\n```\n\n### Сигнал на собеседовании\n\nЕсли кандидат не знает records, sealed classes и Virtual Threads — это сигнал «не следит за экосистемой» для Senior-роли в 2026 году.",
+    "options": [
+      {
+        "id": "j8109",
+        "text": "Java 8",
+        "correct": false
+      },
+      {
+        "id": "j6994",
+        "text": "Java 11",
+        "correct": false
+      },
+      {
+        "id": "j7610",
+        "text": "Java 17/21 (LTS)",
+        "correct": true
+      },
+      {
+        "id": "j4264",
+        "text": "Java 23",
+        "correct": false
+      }
+    ],
+    "tags": ["java", "trends"],
+    "followUps": [
+      {
+        "question": "Чем records лучше Lombok @Value?",
+        "answer": "Records — встроенная языковая конструкция: компилятор автоматически генерирует конструктор, геттеры (по имени поля, без get-префикса), equals/hashCode/toString. В отличие от Lombok, records не требуют внешней зависимости и аннотации-процессора, лучше интегрируются с IDE и другими инструментами. Ограничение: records всегда иммутабельны (все поля final) и не поддерживают наследование от обычных классов."
+      },
+      {
+        "question": "Что такое sealed classes и для чего они нужны?",
+        "answer": "Sealed classes ограничивают иерархию наследования: `sealed interface Shape permits Circle, Rectangle, Triangle`. Это позволяет компилятору выполнять exhaustive checking в switch: если все подтипы перечислены в permits, компилятор предупредит если в switch не обработан один из них. В сочетании с pattern matching в switch (Java 21) sealed classes дают безопасное, расширяемое моделирование алгебраических типов данных (ADT)."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Куда сместились вопросы по Go на собесах в 2025-2026?",
+    "referenceAnswer": "После стабилизации generics (1.18+) и зрелости инструментов акцент — на generics, модель памяти/гонки, pprof-профилирование и продакшн-конкурентность, а не базовый синтаксис.",
+    "explanation": "## Go на собеседованиях 2025–2026: актуальные темы\n\nGo прошёл путь от «языка DevOps» до полноценного языка backend-разработки. Senior-вопросы по Go усложнились:\n\n### Топ-темы 2025–2026\n\n**1. Concurrency (всегда спрашивают)**\n- GMP-планировщик (Goroutines, Machine threads, Processors)\n- Паттерны: worker pool, pipeline, fan-out, cancellation via Context\n- Data races: как обнаружить (`go run -race`), как предотвратить\n\n**2. Generics (Go 1.18+)**\n\n```go\n// Type constraint\ntype Number interface {\n    int | int64 | float64\n}\n\nfunc Sum[T Number](nums []T) T {\n    var total T\n    for _, n := range nums {\n        total += n\n    }\n    return total\n}\n```\n\nGo 1.25 удалил концепцию «Core Types» — это меняет некоторые правила constraints.\n\n**3. Memory Model и профилирование**\n\n```bash\n# CPU profile\ngo tool pprof http://localhost:6060/debug/pprof/profile?seconds=30\n\n# Heap profile\ngo tool pprof http://localhost:6060/debug/pprof/heap\n\n# Race detector\ngo test -race ./...\n```\n\n**4. Идиоматический Go**\n- `errors.Is` / `errors.As` vs `errors.Wrap`\n- `interface{}` (any) — запах кода в modern Go (предпочитаем generics)\n- «принимай интерфейс, возвращай конкретный тип»\n\n**Go 1.22:** переменная в `for`-цикле перестала быть общей для всех итераций — классический race condition устранён.",
+    "options": [
+      {
+        "id": "т6846",
+        "text": "Только синтаксис",
+        "correct": false
+      },
+      {
+        "id": "g4448",
+        "text": "Generics, memory model и профилирование",
+        "correct": true
+      },
+      {
+        "id": "g3851",
+        "text": "GOPATH и dep",
+        "correct": false
+      },
+      {
+        "id": "c2777",
+        "text": "CGO по умолчанию",
+        "correct": false
+      }
+    ],
+    "tags": ["go", "trends"],
+    "followUps": [
+      {
+        "question": "Что изменил Go 1.22 в поведении for-цикла?",
+        "answer": "До Go 1.22 переменная цикла `for i, v := range slice` создавалась один раз и переиспользовалась на каждой итерации. Это приводило к классическому race condition при запуске горутин в цикле: все горутины захватывали одну и ту же переменную и видели её финальное значение. С Go 1.22 каждая итерация создаёт новую переменную — поведение стало интуитивным и безопасным без `v := v` workaround."
+      },
+      {
+        "question": "Когда generics в Go — overengineering?",
+        "answer": "Generics оправданы для реально переиспользуемых алгоритмов (сортировка, Map/Filter/Reduce, generic контейнеры) и библиотечного кода. Overengineering — когда: функция используется только с одним типом, читаемость резко падает, или задача решается интерфейсом. Правило Go-команды: «если не уверен — не используй generics». Для большинства бизнес-логики конкретные типы предпочтительнее."
+      }
+    ]
+  }
+]

@@ -1,0 +1,437 @@
+{
+  "xp": {
+    "baseSenior": 20,
+    "baseArchitect": 30,
+    "mcqMultiplier": 0.7,
+    "firstTimeBonus": 10,
+    "selfRatingMultiplier": {
+      "again": 0.0,
+      "hard": 0.5,
+      "good": 1.0,
+      "easy": 1.2
+    },
+    "streakDailyBonus": 2,
+    "streakMaxBonusPerAnswer": 20,
+    "streakBonusCap": 10
+  },
+  "levels": {
+    "rangeFormula": "minXp(level) = 100 * level^2; level = min(20, floor(sqrt(totalXp / 100)) + 1)",
+    "thresholds": [
+      {
+        "level": 1,
+        "minXp": 0,
+        "title": "Junior I"
+      },
+      {
+        "level": 2,
+        "minXp": 100,
+        "title": "Junior II"
+      },
+      {
+        "level": 3,
+        "minXp": 400,
+        "title": "Junior III"
+      },
+      {
+        "level": 4,
+        "minXp": 900,
+        "title": "Middle I"
+      },
+      {
+        "level": 5,
+        "minXp": 1600,
+        "title": "Middle II"
+      },
+      {
+        "level": 6,
+        "minXp": 2500,
+        "title": "Middle III"
+      },
+      {
+        "level": 7,
+        "minXp": 3600,
+        "title": "Senior I"
+      },
+      {
+        "level": 8,
+        "minXp": 4900,
+        "title": "Senior II"
+      },
+      {
+        "level": 9,
+        "minXp": 6400,
+        "title": "Senior III"
+      },
+      {
+        "level": 10,
+        "minXp": 8100,
+        "title": "Lead"
+      },
+      {
+        "level": 11,
+        "minXp": 10000,
+        "title": "Staff I"
+      },
+      {
+        "level": 12,
+        "minXp": 12100,
+        "title": "Staff II"
+      },
+      {
+        "level": 13,
+        "minXp": 14400,
+        "title": "Principal I"
+      },
+      {
+        "level": 14,
+        "minXp": 16900,
+        "title": "Principal II"
+      },
+      {
+        "level": 15,
+        "minXp": 19600,
+        "title": "Architect I"
+      },
+      {
+        "level": 16,
+        "minXp": 22500,
+        "title": "Architect II"
+      },
+      {
+        "level": 17,
+        "minXp": 25600,
+        "title": "Architect III"
+      },
+      {
+        "level": 18,
+        "minXp": 28900,
+        "title": "Senior Architect"
+      },
+      {
+        "level": 19,
+        "minXp": 32400,
+        "title": "Principal Architect"
+      },
+      {
+        "level": 20,
+        "minXp": 36100,
+        "title": "Distinguished Architect"
+      }
+    ]
+  },
+  "streak": {
+    "resetAfterMissedDays": 1,
+    "freezeAllowed": true,
+    "freezeTokensInitial": 1,
+    "freezeUnlockLevel": 5,
+    "bonusPerDay": 2,
+    "maxBonus": 20,
+    "bonusCapStreakDays": 10
+  },
+  "review": {
+    "intervalsDays": {
+      "again": 0.25,
+      "hard": 1,
+      "good": 3,
+      "easy": 7
+    },
+    "repeatMultipliers": {
+      "again": 0.0,
+      "hard": 1.2,
+      "good": 2.5,
+      "easy": 4.0
+    },
+    "maxIntervalDays": 90,
+    "masteredAfterRating": [
+      "good",
+      "easy"
+    ],
+    "masteredConsecutiveRequired": 2,
+    "masteredMinIntervalDays": 14
+  },
+  "badges": [
+    {
+      "code": "answers_10",
+      "title": "First Steps",
+      "description": "Дал 10 ответов",
+      "icon": "footprints",
+      "criteria": {
+        "type": "answers_total",
+        "value": 10
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "answers_50",
+      "title": "Getting Serious",
+      "description": "Дал 50 ответов",
+      "icon": "zap",
+      "criteria": {
+        "type": "answers_total",
+        "value": 50
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "answers_100",
+      "title": "Centurion",
+      "description": "Дал 100 ответов",
+      "icon": "shield",
+      "criteria": {
+        "type": "answers_total",
+        "value": 100
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "answers_500",
+      "title": "Iron Will",
+      "description": "Дал 500 ответов",
+      "icon": "trophy",
+      "criteria": {
+        "type": "answers_total",
+        "value": 500
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "answers_1000",
+      "title": "Legend",
+      "description": "Дал 1000 ответов",
+      "icon": "crown",
+      "criteria": {
+        "type": "answers_total",
+        "value": 1000
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "streak_3",
+      "title": "On a Roll",
+      "description": "3 дня практики подряд",
+      "icon": "flame",
+      "criteria": {
+        "type": "streak_days",
+        "value": 3
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "streak_7",
+      "title": "Week Warrior",
+      "description": "7 дней практики подряд",
+      "icon": "fire",
+      "criteria": {
+        "type": "streak_days",
+        "value": 7
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "streak_14",
+      "title": "Two Week Beast",
+      "description": "14 дней практики подряд",
+      "icon": "sword",
+      "criteria": {
+        "type": "streak_days",
+        "value": 14
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "streak_30",
+      "title": "Monthly Master",
+      "description": "30 дней практики подряд",
+      "icon": "calendar-check",
+      "criteria": {
+        "type": "streak_days",
+        "value": 30
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "master_java",
+      "title": "Java Sage",
+      "description": "Освоено 80% вопросов по Java",
+      "icon": "coffee",
+      "criteria": {
+        "type": "direction_mastered",
+        "direction": "java",
+        "value": 0.8
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "master_go",
+      "title": "Go Gopher",
+      "description": "Освоено 80% вопросов по Go",
+      "icon": "activity",
+      "criteria": {
+        "type": "direction_mastered",
+        "direction": "go",
+        "value": 0.8
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "master_architecture",
+      "title": "System Thinker",
+      "description": "Освоено 80% вопросов по Architecture",
+      "icon": "layers",
+      "criteria": {
+        "type": "direction_mastered",
+        "direction": "architecture",
+        "value": 0.8
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "master_tools",
+      "title": "Toolsmith",
+      "description": "Освоено 80% вопросов по Tools",
+      "icon": "wrench",
+      "criteria": {
+        "type": "direction_mastered",
+        "direction": "tools",
+        "value": 0.8
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "master_algorithms",
+      "title": "Algorithm Ace",
+      "description": "Освоено 80% вопросов по Algorithms",
+      "icon": "binary",
+      "criteria": {
+        "type": "direction_mastered",
+        "direction": "algorithms",
+        "value": 0.8
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "master_trends",
+      "title": "Trend Setter",
+      "description": "Освоено 80% вопросов по Trends",
+      "icon": "trending-up",
+      "criteria": {
+        "type": "direction_mastered",
+        "direction": "trends",
+        "value": 0.8
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "master_all",
+      "title": "Omniscient",
+      "description": "Все 6 направлений освоены на 80%+",
+      "icon": "star",
+      "criteria": {
+        "type": "all_directions_mastered",
+        "value": 0.8
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "perfect_session_5",
+      "title": "Flawless Five",
+      "description": "5 вопросов подряд с оценкой good или easy в одной сессии",
+      "icon": "check-circle",
+      "criteria": {
+        "type": "perfect_session",
+        "value": 5
+      },
+      "hasProgress": false
+    },
+    {
+      "code": "perfect_session_10",
+      "title": "Perfect Ten",
+      "description": "10 вопросов подряд с оценкой good или easy",
+      "icon": "award",
+      "criteria": {
+        "type": "perfect_session",
+        "value": 10
+      },
+      "hasProgress": false
+    },
+    {
+      "code": "all_easy_session",
+      "title": "Effortless",
+      "description": "Сессия из 5+ вопросов — все с оценкой easy",
+      "icon": "sparkles",
+      "criteria": {
+        "type": "all_easy_in_session",
+        "value": 5
+      },
+      "hasProgress": false
+    },
+    {
+      "code": "early_bird",
+      "title": "Early Bird",
+      "description": "5 ответов до 09:00 UTC",
+      "icon": "sunrise",
+      "criteria": {
+        "type": "morning_answers",
+        "beforeHourUtc": 9,
+        "value": 5
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "night_owl",
+      "title": "Night Owl",
+      "description": "5 ответов после 22:00 UTC",
+      "icon": "moon",
+      "criteria": {
+        "type": "night_answers",
+        "afterHourUtc": 22,
+        "value": 5
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "level_10",
+      "title": "Staff Engineer",
+      "description": "Достиг 10-го уровня",
+      "icon": "briefcase",
+      "criteria": {
+        "type": "level_reached",
+        "value": 10
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "level_20",
+      "title": "Legendary",
+      "description": "Достиг 20-го уровня — максимум",
+      "icon": "gem",
+      "criteria": {
+        "type": "level_reached",
+        "value": 20
+      },
+      "hasProgress": true
+    },
+    {
+      "code": "comeback",
+      "title": "Phoenix",
+      "description": "Вернулся после 7+ дней неактивности",
+      "icon": "refresh-cw",
+      "criteria": {
+        "type": "comeback_after_days",
+        "value": 7
+      },
+      "hasProgress": false
+    },
+    {
+      "code": "speed_demon",
+      "title": "Speed Demon",
+      "description": "20 ответов за один календарный день",
+      "icon": "timer",
+      "criteria": {
+        "type": "answers_in_day",
+        "value": 20
+      },
+      "hasProgress": true
+    }
+  ]
+}

@@ -1,0 +1,217 @@
+[
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Чем отличается HashMap от ConcurrentHashMap и как ConcurrentHashMap обеспечивает потокобезопасность?",
+    "referenceAnswer": "HashMap не потокобезопасен; при конкуренции возможны потерянные обновления и (в Java 7) зацикливание при resize. ConcurrentHashMap потокобезопасен: в Java 8+ использует CAS для вставки в пустой бакет и synchronized на голове бакета при коллизии, блокируя только сегмент данных, а не всю карту. Чтение в основном без блокировок (volatile-узлы). size() приблизителен, итераторы weakly consistent.",
+    "options": [],
+    "tags": ["collections", "concurrency"],
+    "explanation": "## HashMap vs ConcurrentHashMap\n\n**HashMap** — неё потокобезопасная реализация хеш-таблицы. Внутри: массив бакетов `Node<K,V>[]`, при коллизиях — связный список (Java 8+: красно-чёрное дерево при >8 элементов в бакете). При конкурентной записи из двух потоков возможны потерянные обновления; в Java 7 resize мог создавать циклы в связных списках, вызывая бесконечный цикл в `get()`.\n\n**ConcurrentHashMap (Java 8+)** переработан кардинально:\n- **Пустой бакет** — вставка через `CAS (compareAndSwap)` без блокировки.\n- **Непустой бакет** — `synchronized` только на голове бакета (`firstNode`), блокируя лишь 1/N таблицы.\n- **Чтение** — без блокировок: поля `Node` помечены `volatile`.\n- **`size()`** — приблизительный (использует `LongAdder`-подобный счётчик `baseCount`).\n\n```java\nConcurrentHashMap<String, Integer> map = new ConcurrentHashMap<>();\n// Атомарные составные операции:\nmap.putIfAbsent(\"key\", 1);\nmap.computeIfAbsent(\"key\", k -> heavyCompute(k));\nmap.merge(\"key\", 1, Integer::sum); // атомарный инкремент\n```\n\nОтличие от `Hashtable` — тот блокирует всю таблицу целиком через `synchronized` на каждом методе. ConcurrentHashMap параллелен на уровне отдельных бакетов.",
+    "followUps": [
+      {
+        "question": "Почему получается зацикливание HashMap в Java 7?",
+        "answer": "В Java 7 при resize (перехешировании) каждый узел переставляется в новый массив методом, который разворачивает связный список в обратном порядке. Если два потока одновременно входят в resize, они могут создать циклическую ссылку: node A → node B → node A. Последующий `get()`, проходя по списку, зависает в бесконечном цикле. В Java 8 алгоритм resize переписан с использованием двух списков (lo/hi), что исключает разворот и предотвращает образование циклов."
+      },
+      {
+        "question": "Что такое weakly consistent iterator?",
+        "answer": "Weakly consistent iterator гарантирует, что он отразит состояние структуры на момент своего создания и может (но не обязан) отражать изменения, сделанные после. Он никогда не бросает `ConcurrentModificationException`, в отличие от fail-fast итераторов `ArrayList` или обычного `HashMap`. Это позволяет итерировать по `ConcurrentHashMap` без блокировок, принимая риск немного устаревшего вида на коллекцию."
+      }
+    ]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни модель памяти JMM: что гарантирует volatile и что такое happens-before.",
+    "referenceAnswer": "JMM описывает, когда запись одного потока видна чтению другого. happens-before — частичный порядок: если A hb B, эффекты A видны B. volatile-запись hb последующего volatile-чтения той же переменной, что даёт видимость и запрещает переупорядочивание вокруг неё (но не атомарность составных операций). Также hb даёт разблокировка монитора перед его захватом, старт потока, завершение потока.",
+    "options": [],
+    "tags": ["jmm", "concurrency"],
+    "explanation": "## Java Memory Model (JMM)\n\nJMM — спецификация того, когда запись одного потока становится видимой другому. Без JMM компилятор, JIT и CPU вправе переупорядочивать операции для оптимизации.\n\n**happens-before (hb)** — частичный порядок над операциями. Если A hb B, то все эффекты A гарантированно видны B.\n\nОсновные правила hb:\n1. **Program order** — каждое действие внутри потока hb следующему.\n2. **Monitor** — `unlock` hb `lock` того же монитора.\n3. **Volatile** — запись в `volatile` поле hb любому последующему чтению этого поля.\n4. **Thread start** — `Thread.start()` hb любому действию в запущенном потоке.\n5. **Thread join** — любое действие потока hb возврату из `join()` на нём.\n6. **Транзитивность** — если A hb B и B hb C, то A hb C.\n\n```java\n// Без volatile — гонка, поток может не увидеть изменение:\nprivate boolean running = true; // опасно!\n\n// С volatile — гарантия видимости:\nprivate volatile boolean running = true;\nvoid stop() { running = false; }   // volatile write\nvoid run() { while (running) { } } // volatile read — видит write\n```\n\n**Важно**: `volatile` гарантирует видимость и запрет reordering, но НЕ атомарность составных операций. `volatile int x; x++` — не атомарно (три операции: read, increment, write).",
+    "followUps": [
+      {
+        "question": "Делает ли volatile инкремент атомарным?",
+        "answer": "Нет. `volatile int counter; counter++` состоит из трёх операций: чтение значения, инкремент, запись. `volatile` гарантирует только видимость каждой отдельной операции чтения/записи, но не атомарность их комбинации. Между чтением и записью другой поток может записать своё значение — получится потерянное обновление. Для атомарного инкремента нужен `AtomicInteger.incrementAndGet()` или `synchronized`."
+      },
+      {
+        "question": "Чем AtomicInteger лучше volatile int?",
+        "answer": "AtomicInteger предоставляет атомарные составные операции: `incrementAndGet()`, `compareAndSet()`, `updateAndGet()` — всё через инструкцию CAS (Compare-And-Swap) на уровне процессора. `volatile int` даёт только видимость отдельных записей/чтений. Для счётчика, который несколько потоков инкрементируют одновременно, `AtomicInteger` корректен, `volatile int` — нет. При очень высокой конкуренции `LongAdder` ещё быстрее за счёт разделения на ячейки."
+      }
+    ]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как работает G1 GC и для чего он создавался?",
+    "referenceAnswer": "G1 делит heap на регионы (~равные), собирает по принципу 'garbage first' — сначала регионы с наибольшим мусором, чтобы уложиться в целевую паузу (-XX:MaxGCPauseMillis). Молодое поколение — набор регионов; mixed-сборки прихватывают часть old. Использует SATB для конкурентной маркировки и remembered sets для межрегиональных ссылок. Цель — предсказуемые паузы на больших heap без ручного тюнинга поколений.",
+    "options": [],
+    "tags": ["gc", "jvm"],
+    "explanation": "## G1 GC (Garbage-First)\n\nG1 — сборщик по умолчанию с Java 9, разработанный для heap от ~6 ГБ с предсказуемыми паузами.\n\n**Ключевые идеи:**\n- Heap делится на ~2048 одинаковых **регионов** (по умолчанию 1–32 МБ). Регионы играют роли: Eden, Survivor, Old, Humongous.\n- **«Garbage First»**: G1 выбирает для сборки регионы с наибольшим процентом мусора — оттуда максимальная отдача за время паузы.\n- Целевая пауза задаётся флагом `-XX:MaxGCPauseMillis=200` (мягкая цель).\n\n**Фазы цикла:**\n1. **Young GC** (STW) — собирает регионы Eden/Survivor.\n2. **Concurrent Mark** — маркировка живых объектов параллельно с приложением (SATB-алгоритм).\n3. **Mixed GC** — собирает все регионы Young + отобранные Old-регионы с высоким мусором.\n4. **Full GC** (STW, редко) — если Mixed GC не справляется.\n\n**SATB (Snapshot At The Beginning)** — алгоритм Write Barrier, фиксирующий «снимок» живых объектов в начале цикла маркировки. Объекты, ставшие мусором в ходе маркировки, считаются живыми до следующего цикла (floating garbage).\n\n**Remembered Sets** хранят ссылки из других регионов, чтобы Young GC не сканировал весь heap.",
+    "followUps": [
+      {
+        "question": "Что такое SATB?",
+        "answer": "SATB (Snapshot At The Beginning) — техника конкурентной маркировки в G1. В момент начала цикла маркировки фиксируется «граф живых объектов». Write barrier записывает старое значение ссылки при любом её изменении, чтобы объекты, на которые перестали ссылаться в ходе маркировки, не были потеряны. В итоге маркировка корректна относительно начального снимка, а объекты, умершие во время фазы marking, собираются на следующем цикле (floating garbage)."
+      },
+      {
+        "question": "Когда выбрать ZGC вместо G1?",
+        "answer": "ZGC предпочтителен, когда требования к latency жёсткие: p99 пауз менее 10 мс или даже суб-миллисекундные (ZGC добивается <1 мс независимо от размера heap). G1 при heap >16 ГБ может давать паузы 200–500 мс. Если heap очень большой (>50 ГБ) или SLA по latency критичны, ZGC (особенно Generational ZGC из Java 21) — лучший выбор. G1 при этом даёт несколько лучший throughput, поэтому для batch-задач и умеренного heap он по-прежнему хорош."
+      }
+    ]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Когда оправдан реактивный стек (WebFlux/Reactor) против классического сервлетного, и какие подводные камни?",
+    "referenceAnswer": "Реактив выгоден при высокой конкуренции I/O-bound нагрузок с ограниченным числом потоков (много медленных вызовов, стриминг, SSE/WebSocket), даёт backpressure и экономию памяти на потоках. Минусы: сложная отладка, заразность Mono/Flux по всему стеку, блокирующие драйверы (JDBC) убивают профит — нужен R2DBC, выше когнитивная нагрузка. С приходом Virtual Threads многие кейсы проще решать императивно.",
+    "options": [],
+    "tags": ["spring", "reactive", "architecture"],
+    "explanation": "## Реактивный стек vs Сервлетный\n\n**Классический (сервлетный) стек** работает в модели «поток на запрос»: каждый входящий HTTP-запрос занимает поток из пула (`server.tomcat.threads.max`, обычно 200). При блокирующем IO (DB, HTTP-клиент) поток простаивает.\n\n**Реактивный стек (WebFlux + Project Reactor)** использует event loop с небольшим числом потоков (обычно = количеству ядер CPU). Операции возвращают `Mono<T>` / `Flux<T>` — ленивые асинхронные потоки. Реальное IO выполняется неблокирующе.\n\n**Когда реактив выгоден:**\n- Тысячи одновременных медленных IO-запросов (gateway, proxy, streaming).\n- SSE, WebSocket, long polling.\n- Backpressure: `Flux` позволяет замедлить producer, если consumer не успевает.\n\n**Подводные камни:**\n- Блокирующий код внутри Mono/Flux парализует весь event loop — нужен `subscribeOn(Schedulers.boundedElastic())`.\n- JDBC блокирующий → нужен R2DBC (не все БД поддерживают).\n- Стектрейсы нечитаемы; тестирование через `StepVerifier`.\n- Вся цепочка вызовов обязана быть реактивной.\n\n**С Java 21 (Virtual Threads)** многие IO-bound кейсы проще решаются классическим стеком: виртуальные потоки дёшевы, блокировки не расходуют ресурсов ОС. Reactor остаётся актуален для backpressure и сложных операторов над потоками данных.",
+    "followUps": [
+      {
+        "question": "Как Virtual Threads меняют этот выбор?",
+        "answer": "Virtual Threads (Java 21) позволяют иметь миллионы лёгких потоков без реактивного стека: при блокирующем IO виртуальный поток «паркуется», освобождая carrier thread. Для большинства IO-bound сервисов это устраняет главный аргумент в пользу WebFlux — экономию на потоках. Классический Spring MVC с Virtual Threads даёт сопоставимую пропускную способность с гораздо более простым кодом. WebFlux по-прежнему ценен для backpressure, streaming-операторов и случаев, когда нужна функциональная композиция потоков."
+      },
+      {
+        "question": "Что такое backpressure в Reactor?",
+        "answer": "Backpressure — механизм, при котором downstream сообщает upstream, сколько элементов он готов принять (`request(n)`). В Project Reactor Subscriber запрашивает элементы у Publisher явно. Если consumer медленный, producer автоматически замедляется или буферизует данные. Это предотвращает OOM при быстром producer и медленном consumer. Операторы вроде `onBackpressureBuffer()`, `onBackpressureDrop()` и `onBackpressureLatest()` задают стратегию при переполнении буфера."
+      }
+    ]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как устроены Virtual Threads (Project Loom) и какую проблему решают?",
+    "referenceAnswer": "Виртуальные потоки — лёгкие потоки, управляемые JVM, мультиплексируемые на пул несущих платформенных потоков. При блокирующем вызове виртуальный поток 'паркуется', освобождая несущий. Это даёт стиль 'поток на запрос' при миллионах потоков без реактивной сложности. Подводные камни: pinning при synchronized/нативных вызовах, ThreadLocal-память, не ускоряют CPU-bound работу.",
+    "options": [],
+    "tags": ["loom", "concurrency"],
+    "explanation": "## Virtual Threads (Project Loom, Java 21)\n\n**Проблема платформенных потоков**: каждый `Thread` = OS thread = ~1 МБ стека. Сервер с 10 000 concurrent requests требует 10 000 OS threads — дорого по памяти и переключению контекста.\n\n**Virtual Threads** — лёгкие потоки, управляемые JVM:\n- Стек начинается с нескольких сотен байт (растёт динамически в heap).\n- Пул carrier threads (OS threads, число = GOMAXPROCS-аналог) выполняет виртуальные потоки.\n- При блокирующей операции (IO, `Thread.sleep()`) виртуальный поток «паркуется» → carrier thread берёт другой виртуальный поток.\n\n```java\n// Создание:\nThread vt = Thread.ofVirtual().start(() -> {\n    String result = httpClient.send(request, ...).body(); // блокирующий IO\n});\n\n// Пул:\ntry (var executor = Executors.newVirtualThreadPerTaskExecutor()) {\n    for (int i = 0; i < 100_000; i++) {\n        executor.submit(() -> processRequest());\n    }\n}\n```\n\n**Pinning** — виртуальный поток «приколот» к carrier при выполнении `synchronized`-блока или native метода: carrier не освобождается. Решение: заменить `synchronized` на `ReentrantLock`.\n\n**Не ускоряют CPU-bound задачи** — ограничение по ядрам CPU, а не по числу потоков.",
+    "followUps": [
+      {
+        "question": "Что вызывает pinning и как его избежать?",
+        "answer": "Pinning происходит, когда виртуальный поток входит в `synchronized`-блок или вызывает native метод: carrier thread не может переключиться на другой виртуальный поток, пока блокировка не снята. Диагностика: `-Djdk.tracePinnedThreads=full` выводит стектрейс при каждом pinning. Решение: заменить `synchronized` на `java.util.concurrent.locks.ReentrantLock` — он поддерживает парковку виртуальных потоков без pinning. В Spring Boot 3.2+ многие внутренние synchronized уже заменены."
+      },
+      {
+        "question": "Чем structured concurrency помогает?",
+        "answer": "Structured Concurrency (JEP 428/462, preview в Java 21) обеспечивает явный жизненный цикл дочерних задач: они не могут «пережить» породившую область видимости. `StructuredTaskScope` группирует задачи и предоставляет готовые политики: `ShutdownOnFailure` (отменяет остальных при первом сбое) и `ShutdownOnSuccess` (останавливается при первом успехе). Это упрощает обработку ошибок и предотвращает goroutine leak-аналог для виртуальных потоков — ни один дочерний поток не потеряется незамеченным."
+      }
+    ]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Что такое escape analysis и как он влияет на аллокации?",
+    "referenceAnswer": "Escape analysis — анализ JIT, определяющий, 'убегает' ли объект за пределы метода/потока. Если нет, JIT может применить scalar replacement (разложить объект на поля в регистрах/стеке), убрать аллокацию в куче и снять блокировки (lock elision). Это снижает нагрузку на GC. Работает только после JIT-компиляции горячего кода, не гарантирован.",
+    "options": [],
+    "tags": ["jvm", "jit", "performance"],
+    "explanation": "## Escape Analysis\n\nEscape Analysis — статический анализ JIT-компилятора (C2). Компилятор определяет, «убегает» ли объект за пределы метода или потока:\n- **Нет escape** → объект виден только внутри метода.\n- **Arg escape** → передаётся как аргумент в другой метод, но не сохраняется глобально.\n- **Global escape** → сохраняется в поле, возвращается из метода, передаётся в поток.\n\n**Оптимизации при отсутствии escape:**\n\n1. **Scalar Replacement** — объект «разбирается» на примитивные поля; поля хранятся в регистрах или на стеке, объект вообще не создаётся в heap.\n\n```java\npublic int compute(int x, int y) {\n    Point p = new Point(x, y); // не убегает\n    return p.x + p.y;          // после компиляции: просто x + y\n}\n```\n\n2. **Lock Elision** — если `synchronized`-блок работает с объектом, который не виден другим потокам, JIT убирает блокировку полностью.\n\n3. **Stack Allocation** — (частично, через scalar replacement) объект размещается «логически» на стеке.\n\n**Ограничения**: работает только на JIT-скомпилированном (горячем) коде, не при интерпретации. Гарантии нет — компилятор может отказаться от оптимизации. Проверить: `-XX:+PrintEscapeAnalysis`.",
+    "followUps": [
+      {
+        "question": "Что такое scalar replacement?",
+        "answer": "Scalar Replacement — оптимизация JIT, при которой объект не создаётся в heap, а его поля заменяются отдельными скалярными переменными (регистры или стек). Например, `new Point(x, y)` превращается просто в два int-значения. В итоге аллокации нет, GC-давление снижается. Работает только если объект не убегает за пределы метода. Можно наблюдать через `-XX:+PrintEscapeAnalysis -XX:+PrintEliminateAllocations`."
+      },
+      {
+        "question": "Почему нельзя полагаться на stack allocation?",
+        "answer": "В JVM stack allocation в строгом смысле не гарантирован — это оптимизация JIT по усмотрению компилятора. Когда метод перестаёт быть «горячим», код может деоптимизироваться и объект снова попадёт в heap. Кроме того, escape analysis отключается для сложных случаев (отражение, нативные вызовы). Дизайн на основе «объект точно на стеке» — ошибочный: нужно измерять аллокации через JFR/async-profiler, а не предполагать."
+      }
+    ]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни уровни изоляции транзакций и какие аномалии они предотвращают.",
+    "referenceAnswer": "READ UNCOMMITTED допускает dirty read. READ COMMITTED убирает dirty read, но возможны non-repeatable read и phantom. REPEATABLE READ убирает non-repeatable, фантомы возможны (в MySQL InnoDB — нет за счёт gap-locks). SERIALIZABLE убирает все аномалии, эмулируя последовательное выполнение. Выбор — баланс между консистентностью и конкурентностью; в Spring задаётся @Transactional(isolation=...).",
+    "options": [],
+    "tags": ["spring", "db", "transactions"],
+    "explanation": "## Уровни изоляции транзакций\n\nАномалии чтения в параллельных транзакциях:\n- **Dirty Read** — чтение незафиксированных данных другой транзакции.\n- **Non-repeatable Read** — повторное чтение той же строки даёт другое значение (другая транзакция изменила её).\n- **Phantom Read** — повторный SELECT возвращает другое множество строк (другая транзакция вставила/удалила строки, попадающие под WHERE).\n\n| Уровень | Dirty Read | Non-repeatable | Phantom |\n|---|---|---|---|\n| READ UNCOMMITTED | ✔ (возможен) | ✔ | ✔ |\n| READ COMMITTED | ✗ | ✔ | ✔ |\n| REPEATABLE READ | ✗ | ✗ | ✔ (но InnoDB защищает gap-lock) |\n| SERIALIZABLE | ✗ | ✗ | ✗ |\n\n```java\n// Spring — задать уровень изоляции:\n@Transactional(isolation = Isolation.REPEATABLE_READ)\npublic void transfer(long from, long to, BigDecimal amount) {\n    // ...\n}\n```\n\nПо умолчанию большинство БД (PostgreSQL, MySQL) работают на READ COMMITTED. Повышение изоляции снижает конкурентность: SERIALIZABLE часто использует блокировки или SSI (serializable snapshot isolation).",
+    "followUps": [
+      {
+        "question": "Что такое phantom read?",
+        "answer": "Phantom Read — ситуация, когда транзакция A дважды выполняет SELECT с одинаковым WHERE, но между двумя чтениями транзакция B вставила или удалила строки, удовлетворяющие условию. Второй SELECT A возвращает другой набор строк («призраки»). Пример: запрос `SELECT COUNT(*) FROM orders WHERE status='new'` в первый раз вернул 5, во второй — 6, потому что другая транзакция успела вставить новый заказ. Уровень SERIALIZABLE устраняет phantom read."
+      },
+      {
+        "question": "Как propagation влияет на транзакции?",
+        "answer": "Propagation определяет, как метод участвует в существующей транзакции: `REQUIRED` (по умолчанию) — присоединяется к активной или создаёт новую; `REQUIRES_NEW` — всегда создаёт отдельную, приостанавливая текущую; `SUPPORTS` — участвует в активной, без неё работает без транзакции; `NOT_SUPPORTED` — всегда без транзакции. Классическая ошибка: вызов метода с `REQUIRES_NEW` внутри того же Spring-бина — прокси не перехватывает self-вызов, propagation игнорируется."
+      }
+    ]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что выведет автоупаковка: Integer a=127,b=127,c=128,d=128; что вернут a==b и c==d?",
+    "referenceAnswer": "Integer кэширует значения -128..127, поэтому 127 — один и тот же объект (true), а 128 создаёт новые объекты (false). Сравнивать обёртки нужно через equals().",
+    "options": [
+      { "id": "a7906", "text": "a==b false, c==d false", "correct": false },
+      { "id": "a4598", "text": "a==b true, c==d true", "correct": false },
+      { "id": "a934",  "text": "a==b true, c==d false", "correct": true },
+      { "id": "a6886", "text": "a==b false, c==d true", "correct": false }
+    ],
+    "tags": ["autoboxing"],
+    "explanation": "## Integer Cache и автоупаковка\n\n`Integer.valueOf(int)` использует внутренний кэш для значений от -128 до 127 (включительно). Это оптимизация JDK: часто используемые маленькие числа не создают новые объекты.\n\n```java\nInteger a = 127; // Integer.valueOf(127) — из кэша\nInteger b = 127; // тот же объект\nSystem.out.println(a == b); // true — одна ссылка\n\nInteger c = 128; // Integer.valueOf(128) — новый объект\nInteger d = 128; // другой новый объект\nSystem.out.println(c == d); // false — разные ссылки\n\n// Правильное сравнение всегда через equals:\nSystem.out.println(c.equals(d)); // true\n```\n\nГраница кэша (-128..127) задана стандартом JLS. Верхнюю границу можно расширить флагом `-XX:AutoBoxCacheMax=N`, нижнюю — нет. Вывод: никогда не сравнивать обёртки через `==`, всегда через `equals()` или `.intValue() ==`.",
+    "followUps": [
+      {
+        "question": "Почему кэш только до 127?",
+        "answer": "Нижняя граница -128 и верхняя 127 выбраны согласно спецификации JLS §5.1.7, которая требует кэшировать как минимум этот диапазон. Числа в диапазоне -128..127 встречаются в коде особенно часто (индексы, счётчики, флаги), поэтому кэш даёт ощутимую экономию. Верхнюю границу разрешено увеличить флагом JVM, но нижнюю — нет."
+      },
+      {
+        "question": "Какие ещё типы-обёртки имеют кэш?",
+        "answer": "Помимо `Integer`, кэшируют: `Byte` (все 256 значений), `Short` (-128..127), `Long` (-128..127), `Character` (0..127), `Boolean` (TRUE/FALSE — всегда два константы). `Float` и `Double` кэша не имеют — значения с плавающей точкой слишком разнообразны. Важно: кэш работает только через `valueOf()` (в том числе через autoboxing), но не через `new Integer(x)` — конструктор всегда создаёт новый объект (и он deprecated с Java 9)."
+      }
+    ]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой GC ориентирован на сверхнизкие паузы (<10мс) на больших heap?",
+    "referenceAnswer": "ZGC (и Shenandoah) — конкурентные сборщики с паузами в субмиллисекунды независимо от размера heap, используют цветные указатели/load barriers.",
+    "options": [
+      { "id": "s8913", "text": "Serial GC",   "correct": false },
+      { "id": "p9650", "text": "Parallel GC", "correct": false },
+      { "id": "z6719", "text": "ZGC",          "correct": true  },
+      { "id": "c3267", "text": "CMS",          "correct": false }
+    ],
+    "tags": ["gc"],
+    "explanation": "## ZGC — сборщик с минимальными паузами\n\nZGC (Z Garbage Collector) стал production-ready в Java 15 и генерационным в Java 21.\n\n**Ключевые характеристики:**\n- Паузы STW < 1 мс, не зависят от размера heap (8 МБ — 16 ТБ).\n- Конкурентное перемещение объектов: heap уплотняется без остановки приложения.\n- Использует **цветные указатели** (colored pointers) — метаданные о состоянии объекта хранятся прямо в указателе (load barrier при каждом чтении обновляет ссылку).\n\n**Сравнение:**\n- **Serial GC** — однопоточный, паузы O(heap), для малых heap.\n- **Parallel GC** — многопоточный, максимальный throughput, паузы O(heap).\n- **G1** — предсказуемые паузы ~200 мс, хорош до 50 ГБ heap.\n- **CMS** — устарел, удалён в Java 14.\n- **ZGC/Shenandoah** — паузы < 1–10 мс, небольшая потеря throughput (~5–15% vs G1).",
+    "followUps": [
+      {
+        "question": "Что такое цветные указатели в ZGC?",
+        "answer": "В ZGC 64-битный адрес объекта содержит дополнительные «цветные» биты: Marked0, Marked1, Remapped, Finalizable. Эти биты кодируют состояние объекта в текущем цикле GC. Load barrier при каждом чтении ссылки проверяет цвет и при необходимости обновляет ссылку (remapping) или маркирует объект — это позволяет перемещать объекты конкурентно без STW."
+      },
+      {
+        "question": "Когда ZGC может быть хуже G1?",
+        "answer": "ZGC платит за низкие паузы снижением throughput: load barriers добавляют накладные расходы на каждое чтение ссылки. На приложениях с высоким allocation rate и достаточным heap G1 может давать лучший суммарный throughput. Также ZGC потребляет больше native memory (ZPages). Если SLA не требует sub-millisecond пауз, G1 часто предпочтительнее из-за лучшего throughput и меньшей сложности тюнинга."
+      }
+    ]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Что НЕ гарантирует ключевое слово synchronized?",
+    "referenceAnswer": "synchronized гарантирует mutual exclusion и видимость, но не справедливость — поток может голодать; для справедливости используют ReentrantLock(true).",
+    "options": [
+      { "id": "в9096", "text": "Взаимное исключение",                        "correct": false },
+      { "id": "в147",  "text": "Видимость изменений между потоками",          "correct": false },
+      { "id": "с7017", "text": "Справедливость (FIFO) получения блокировки",  "correct": true  },
+      { "id": "h6099", "text": "Happens-before между разблокировкой и захватом", "correct": false }
+    ],
+    "tags": ["concurrency"],
+    "explanation": "## Гарантии synchronized\n\n`synchronized` обеспечивает:\n1. **Mutual Exclusion** — только один поток держит монитор объекта одновременно.\n2. **Visibility** — разблокировка монитора happens-before захвата того же монитора другим потоком: все изменения внутри synchronized-блока видны следующему вошедшему потоку.\n3. **Reentrancy** — поток, уже держащий монитор, может войти в другой synchronized-блок на том же объекте.\n\n**Что synchronized НЕ гарантирует:**\n- **Fairness (справедливость)**: JVM выбирает следующий поток произвольно из пула ожидающих. Поток может голодать (starvation), если другие потоки постоянно успевают захватить монитор быстрее.\n\n```java\n// Справедливая блокировка:\nLock fairLock = new ReentrantLock(true); // fair=true, FIFO-порядок\nfairLock.lock();\ntry { /* ... */ } finally { fairLock.unlock(); }\n```\n\n`ReentrantLock(true)` даёт FIFO-порядок, но работает медленнее за счёт overhead упорядочивания.",
+    "followUps": [
+      {
+        "question": "Чем ReentrantLock лучше synchronized?",
+        "answer": "ReentrantLock даёт возможности, недоступные в synchronized: `tryLock(timeout)` — не ждать бесконечно; `lockInterruptibly()` — прервать ожидание; `fair=true` — FIFO-порядок; несколько Condition-объектов на одну блокировку (аналог notify для разных условий). Минус: нужно явно вызывать `unlock()` в `finally`, иначе deadlock. С появлением Virtual Threads и улучшением JVM оптимизаций synchronized всё чаще достаточен."
+      },
+      {
+        "question": "Что такое biased locking и убрали ли его?",
+        "answer": "Biased locking — оптимизация JVM (Java 6–14): если объект всегда захватывается одним потоком, JVM «смещает» монитор к этому потоку, убирая CAS-операции при повторных захватах. В Java 15 biased locking помечено deprecated и отключено по умолчанию (`-XX:-UseBiasedLocking`), а в Java 17+ полностью удалено: современные CPU имеют быстрый CAS, а overhead отзыва bias lock при многопоточности перевешивал выгоду."
+      }
+    ]
+  }
+]

@@ -1,0 +1,183 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================
+   Dark-theme design tokens
+   ============================================================ */
+:root {
+  /* Page background — very dark */
+  --bg-page:    #0a0e16;
+  /* Card surfaces */
+  --surface:    #131826;
+  --surface-2:  #1b2233;
+  --surface-3:  #222840;
+  /* Soft borders */
+  --border-soft: rgb(255 255 255 / 0.07);
+  --border-mid:  rgb(255 255 255 / 0.10);
+  /* Text hierarchy */
+  --text-primary:   #e2e8f0;  /* slate-200 */
+  --text-secondary: #94a3b8;  /* slate-400 */
+  --text-muted:     #64748b;  /* slate-500 */
+  /* Accents (keep unchanged) */
+  --accent:         #6366f1;
+  --accent-2:       #8b5cf6;
+}
+
+/* Light-mode overrides for tokens */
+:not(.dark) {
+  --bg-page:    #f1f5f9;
+  --surface:    #ffffff;
+  --surface-2:  #f8fafc;
+  --surface-3:  #f1f5f9;
+  --border-soft: rgb(0 0 0 / 0.07);
+  --border-mid:  rgb(0 0 0 / 0.10);
+  --text-primary:   #0f172a;
+  --text-secondary: #475569;
+  --text-muted:     #94a3b8;
+}
+
+@layer base {
+  * {
+    @apply box-border;
+  }
+
+  html {
+    @apply scroll-smooth;
+  }
+
+  body {
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    @apply antialiased;
+    font-family: 'Inter', system-ui, sans-serif;
+  }
+}
+
+@layer components {
+  /* Semantic surface helpers */
+  .surface {
+    background-color: var(--surface);
+    border: 1px solid var(--border-soft);
+  }
+
+  .surface-2 {
+    background-color: var(--surface-2);
+    border: 1px solid var(--border-soft);
+  }
+
+  .surface-raised {
+    background-color: var(--surface-3);
+    border: 1px solid var(--border-mid);
+  }
+
+  .glass {
+    @apply backdrop-blur-xl;
+    background-color: rgb(255 255 255 / 0.04);
+    border: 1px solid rgb(255 255 255 / 0.09);
+  }
+
+  .glass-dark {
+    @apply backdrop-blur-xl;
+    background-color: rgb(17 24 39 / 0.80);
+    border: 1px solid rgb(255 255 255 / 0.08);
+  }
+
+  /* Legacy .card — now dark surface */
+  .card {
+    @apply rounded-2xl backdrop-blur-sm;
+    background-color: var(--surface);
+    border: 1px solid var(--border-soft);
+  }
+
+  .btn-primary {
+    @apply px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600
+           hover:from-indigo-500 hover:to-purple-500 text-white font-semibold text-sm
+           transition-all duration-200 hover:scale-[1.02] active:scale-[0.98]
+           shadow-[0_0_20px_rgba(99,102,241,0.25)];
+  }
+
+  /* Markdown code blocks in dark theme */
+  .prose-dark pre {
+    background-color: var(--surface-3);
+    border: 1px solid var(--border-soft);
+    @apply rounded-xl p-4 overflow-x-auto text-sm font-mono;
+  }
+
+  .prose-dark code:not(pre code) {
+    background-color: var(--surface-3);
+    @apply px-1.5 py-0.5 rounded text-xs font-mono;
+    color: #c084fc;
+  }
+
+  .prose-dark p {
+    color: var(--text-secondary);
+    @apply leading-relaxed text-sm;
+  }
+
+  .prose-dark h1, .prose-dark h2, .prose-dark h3 {
+    color: var(--text-primary);
+    @apply font-bold mt-4 mb-2;
+  }
+
+  .prose-dark ul, .prose-dark ol {
+    color: var(--text-secondary);
+    @apply text-sm leading-relaxed pl-5;
+  }
+
+  .prose-dark li {
+    @apply mb-1;
+  }
+
+  .prose-dark blockquote {
+    border-left: 3px solid var(--accent);
+    @apply pl-4 italic;
+    color: var(--text-muted);
+  }
+
+  .prose-dark strong {
+    color: var(--text-primary);
+    @apply font-semibold;
+  }
+}
+
+@layer utilities {
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(99,102,241,0.3) transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    background: rgba(99,102,241,0.3);
+    border-radius: 9999px;
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+}
+
+/* Focus styles */
+:focus-visible {
+  @apply outline-none ring-2 ring-indigo-500 ring-offset-2;
+  ring-offset-color: var(--bg-page);
+}
+
+/* Custom animations */
+@keyframes gradient-x {
+  0%, 100% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+}
+
+.animate-gradient {
+  background-size: 200% 200%;
+  animation: gradient-x 4s ease infinite;
+}

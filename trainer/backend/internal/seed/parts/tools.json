@@ -1,0 +1,229 @@
+[
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как Kafka обеспечивает порядок и какие гарантии доставки доступны?",
+    "referenceAnswer": "Порядок гарантируется только в пределах партиции; ключ сообщения определяет партицию, поэтому связанные события с одним ключом упорядочены. Гарантии: at-most-once (commit до обработки), at-least-once (commit после, дефолт — возможны дубли), exactly-once в пределах Kafka через идемпотентный продюсер (enable.idempotence) и транзакции (read-process-write). Реплики и ISR обеспечивают durability; acks=all + min.insync.replicas защищают от потери.",
+    "explanation": "## Apache Kafka: порядок и гарантии доставки\n\nKafka хранит сообщения в **партициях** — упорядоченных append-only логах. Порядок сохраняется строго *в пределах одной партиции*. Если вам нужно, чтобы события одного пользователя шли по порядку, назначьте `user_id` в качестве ключа сообщения — все они попадут в одну партицию.\n\n### Три гарантии доставки\n\n| Гарантия | Producer | Consumer | Риск |\n|---|---|---|---|\n| **at-most-once** | acks=0 | commit до обработки | Потеря данных |\n| **at-least-once** | acks=all, retries>0 | commit после | Дубликаты |\n| **exactly-once** | idempotent + transactions | read_committed | Нет потерь/дублей |\n\n### Exactly-once в практике\n\n```java\n// Идемпотентный продюсер\nprops.put(\"enable.idempotence\", \"true\");\nprops.put(\"transactional.id\", \"order-producer-1\");\n\nproducer.initTransactions();\nproducer.beginTransaction();\nproducer.send(new ProducerRecord<>(\"orders\", key, value));\nproducer.sendOffsetsToTransaction(offsets, groupMetadata);\nproducer.commitTransaction();\n```\n\n**ISR (In-Sync Replicas)** — набор реплик, синхронизированных с лидером. `acks=all` требует подтверждения всех реплик из ISR. `min.insync.replicas=2` гарантирует, что запись подтверждена хотя бы двумя репликами, защищая от потери при падении лидера.\n\nExactly-once снижает throughput на ~10–20% и требует транзакционного координатора. Для большинства систем предпочтительнее at-least-once с идемпотентным потребителем.",
+    "options": [],
+    "tags": ["kafka", "messaging"],
+    "followUps": [
+      {
+        "question": "Что такое ISR и min.insync.replicas?",
+        "answer": "ISR (In-Sync Replicas) — набор реплик, не отстающих от лидера более чем на `replica.lag.time.max.ms`. `acks=all` требует подтверждения от всех реплик в ISR. `min.insync.replicas=2` означает, что запись будет отклонена с `NotEnoughReplicasException`, если в ISR менее двух реплик — это защита от потери данных при отказе одного из брокеров."
+      },
+      {
+        "question": "Как партиционирование влияет на масштаб консьюмеров?",
+        "answer": "Количество партиций определяет максимальный параллелизм чтения: в одной consumer group каждую партицию читает ровно один консьюмер. Если консьюмеров больше чем партиций — лишние простаивают. Поэтому число партиций нужно планировать заранее с запасом, так как уменьшить его без пересоздания топика нельзя."
+      },
+      {
+        "question": "Почему exactly-once дороже at-least-once по производительности?",
+        "answer": "Exactly-once требует дополнительной координации: идемпотентный продюсер хранит sequence number и PID для дедупликации на брокере, транзакционный продюсер блокирует раздел на время транзакции и задействует транзакционного координатора. Это добавляет задержку и снижает пропускную способность примерно на 10–20% по сравнению с at-least-once."
+      }
+    ]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни MVCC в PostgreSQL и зачем нужен VACUUM.",
+    "referenceAnswer": "MVCC: каждая строка имеет версии с xmin/xmax; читатели видят снимок по своей транзакции, не блокируя писателей и наоборот. UPDATE создаёт новую версию, старую помечает мёртвой. VACUUM удаляет мёртвые версии, освобождая место и предотвращая bloat; также обновляет visibility map и предотвращает transaction ID wraparound (autovacuum). Без него таблицы и индексы пухнут, планы деградируют.",
+    "explanation": "## MVCC и VACUUM в PostgreSQL\n\n**MVCC (Multi-Version Concurrency Control)** позволяет читателям не блокировать писателей и наоборот. Каждая строка (tuple) содержит два скрытых поля:\n- `xmin` — ID транзакции, создавшей строку\n- `xmax` — ID транзакции, удалившей или обновившей строку (0 = строка актуальна)\n\n```sql\n-- Можно увидеть системные поля\nSELECT xmin, xmax, id, name FROM users WHERE id = 1;\n```\n\nПри `UPDATE` PostgreSQL не изменяет строку на месте — он создаёт новую версию и помечает старую как мёртвую (`xmax` заполняется). Так несколько транзакций видят разные «снимки» данных в зависимости от момента старта.\n\n### VACUUM\n\nМёртвые версии строк накапливаются и занимают место — это явление называется **bloat**. `VACUUM` решает несколько задач:\n\n1. Помечает мёртвые tuples как доступные для повторного использования (но **не** возвращает место ОС — для этого `VACUUM FULL`)\n2. Обновляет **visibility map** (ускоряет Index Only Scan)\n3. Предотвращает **transaction ID wraparound** — критическую ситуацию, когда 32-битный счётчик транзакций переполняется\n\n```sql\n-- Мониторинг таблиц, близких к wraparound\nSELECT relname, age(relfrozenxid) FROM pg_class\nWHERE relkind = 'r' ORDER BY 2 DESC LIMIT 10;\n```\n\n`autovacuum` — фоновый процесс, запускается автоматически при превышении порогового числа мёртвых строк. Его параметры важно тюнить на высоконагруженных таблицах.",
+    "options": [],
+    "tags": ["postgres", "mvcc"],
+    "followUps": [
+      {
+        "question": "Что такое transaction ID wraparound?",
+        "answer": "PostgreSQL использует 32-битный счётчик транзакций (XID). Когда он достигает предела (~2 миллиарда), происходит «wraparound» — старые транзакции могут стать «будущими» с точки зрения новых, что нарушает видимость данных. VACUUM FREEZE предотвращает это, заменяя старые XID специальным постоянным значением FrozenXID. При приближении к предельному возрасту autovacuum принудительно запускает заморозку."
+      },
+      {
+        "question": "Чем VACUUM отличается от VACUUM FULL?",
+        "answer": "Обычный VACUUM помечает мёртвые строки как доступные для новых записей, но пространство на диске не освобождается для ОС. VACUUM FULL полностью переписывает таблицу в компактный файл и возвращает место ОС, но требует ACCESS EXCLUSIVE блокировку — таблица полностью недоступна всё время работы. Для production предпочтительна утилита `pg_repack`, которая делает то же самое без длительной блокировки."
+      }
+    ]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Какие probes есть в Kubernetes и чем liveness отличается от readiness?",
+    "referenceAnswer": "Liveness — жив ли контейнер; при провале kubelet перезапускает его (лечит зависания). Readiness — готов ли принимать трафик; при провале под убирается из endpoints Service, но не перезапускается (полезно при прогреве/дренаже зависимостей). Startup — для медленно стартующих приложений, откладывает liveness/readiness до успешного старта. Неверная настройка liveness (слишком строгая) вызывает рестарт-петли.",
+    "explanation": "## Kubernetes Probes: liveness, readiness, startup\n\nKubernetes использует три вида проб для управления жизненным циклом контейнера:\n\n| Проба | Назначение | Действие при провале |\n|---|---|---|\n| **Liveness** | Контейнер живёт и не завис? | Перезапуск контейнера |\n| **Readiness** | Контейнер готов принимать трафик? | Убирается из Service Endpoints |\n| **Startup** | Приложение успело запуститься? | Блокирует liveness/readiness |\n\n```yaml\nlivenessProbe:\n  httpGet:\n    path: /health/live\n    port: 8080\n  initialDelaySeconds: 30\n  periodSeconds: 10\n  failureThreshold: 3\n\nreadinessProbe:\n  httpGet:\n    path: /health/ready\n    port: 8080\n  initialDelaySeconds: 5\n  periodSeconds: 5\n\nstartupProbe:\n  httpGet:\n    path: /health/live\n    port: 8080\n  failureThreshold: 30\n  periodSeconds: 10  # 5 минут на старт\n```\n\n### Ключевое правило\n\n**Liveness НЕ должна проверять зависимости** (БД, Redis, Kafka). Если БД недоступна — все поды перезапустятся одновременно, что ухудшит ситуацию. Liveness — только «жив ли процесс». Readiness — проверяет зависимости и готовность обслуживать запросы.\n\nОтдельные endpoints `/health/live` и `/health/ready` — хорошая практика, так как они несут разную семантику.",
+    "options": [],
+    "tags": ["kubernetes", "reliability"],
+    "followUps": [
+      {
+        "question": "Почему опасна агрессивная liveness-проба?",
+        "answer": "Если liveness-проба слишком строгая (малый таймаут, проверка зависимостей), при кратковременной нагрузке или временной недоступности БД все поды начнут перезапускаться одновременно. Это создаёт лавину перезапусков — rescheduling storm. В итоге сервис полностью недоступен вместо частичной деградации, что многократно хуже исходной проблемы."
+      },
+      {
+        "question": "Зачем нужна startup probe?",
+        "answer": "Startup probe предназначена для приложений с медленным стартом (JVM-прогрев, загрузка конфигурации, прогон миграций). Она блокирует liveness и readiness проверки до успешного прохождения, давая приложению время запуститься. Без неё liveness может убить контейнер во время старта. failureThreshold × periodSeconds = максимальное время на старт."
+      }
+    ]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Когда выбрать Redis Cluster, а когда Sentinel, и в чём разница?",
+    "referenceAnswer": "Sentinel обеспечивает высокую доступность одного логического мастера: мониторинг, автоматический failover и обнаружение, но НЕ шардирует — весь датасет на одном мастере с репликами. Cluster шардирует данные на 16384 hash slots по нескольким мастерам с репликами, даёт горизонтальное масштабирование и HA, но ограничивает мультиключевые операции одним слотом (hash tags) и сложнее в эксплуатации. Выбор: упираешься в память/пропускную одного узла → Cluster; достаточно одного узла, нужен только HA → Sentinel.",
+    "explanation": "## Redis Sentinel vs Redis Cluster\n\n### Redis Sentinel (High Availability)\n\nSentinel — решение для **HA без шардирования**. Архитектура: 1 master + N replica + M sentinels (минимум 3 для кворума).\n\n- Sentinels мониторят master и при падении голосуют за failover\n- Клиент запрашивает у Sentinel адрес текущего master\n- Весь датасет находится на одном master\n- Подходит: достаточно одного узла по памяти, нужен только HA\n\n### Redis Cluster (Sharding + HA)\n\nCluster шардирует данные по **16 384 hash slot'ам**:\n\n```\nslot = CRC16(key) % 16384\n\nNode1: slots 0-5460    (replica: Node4)\nNode2: slots 5461-10922 (replica: Node5)\nNode3: slots 10923-16383 (replica: Node6)\n```\n\n- Минимум 3 master + 3 replica = 6 нод\n- При обращении к неверному шарду клиент получает `MOVED` redirect\n- Multi-key операции работают только если все ключи в одном слоте\n- Для этого используют **hash tags**: `{user:123}:cart` и `{user:123}:profile` — оба в одном слоте\n\n### Trade-offs Cluster\n\n`MULTI/EXEC` и Lua-скрипты работают только в пределах одного шарда. Pub/Sub ограничен одним шардом. Resharding — сложная операция. Зато горизонтальное масштабирование практически неограничено.",
+    "options": [],
+    "tags": ["redis", "scaling"],
+    "followUps": [
+      {
+        "question": "Что такое hash slot и hash tag?",
+        "answer": "Hash slot — единица распределения данных в Redis Cluster. Всего 16 384 слота, каждый master отвечает за диапазон. Слот вычисляется как CRC16(key) % 16384. Hash tag — механизм принудительного помещения нескольких ключей в один слот: если в ключе есть подстрока в фигурных скобках, хешируется только она. Например, `{user:123}:cart` и `{user:123}:session` попадут в один слот, что позволяет атомарные операции над ними."
+      },
+      {
+        "question": "Почему мультиключевые транзакции ограничены в Cluster?",
+        "answer": "В Redis Cluster каждый master владеет своим диапазоном слотов. Команды `MGET`, `MSET`, `MULTI/EXEC` и Lua-скрипты работают только если все задействованные ключи находятся на одном и том же шарде. Это ограничение архитектурное: distributed transaction требует координации между нодами, что нарушает принцип линейной масштабируемости. Решение — использовать hash tags для группировки связанных ключей."
+      }
+    ]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Назови 'золотые сигналы' наблюдаемости и три столпа observability.",
+    "referenceAnswer": "Три столпа: метрики (агрегаты, дёшево, для алертов и трендов), логи (дискретные события, детализация), трейсы (путь запроса через сервисы, поиск узких мест). Golden signals (SRE): latency, traffic, errors, saturation. RED-метод (Rate, Errors, Duration) для сервисов, USE (Utilization, Saturation, Errors) для ресурсов. OpenTelemetry унифицирует сбор; корреляция через trace_id в логах и спанах.",
+    "explanation": "## Три столпа Observability и Golden Signals\n\n### Три столпа\n\n| Столп | Суть | Инструменты |\n|---|---|---|\n| **Metrics** | Числовые агрегаты во времени; дёшево хранить, быстро алертить | Prometheus, Grafana |\n| **Logs** | Дискретные события с деталями; позволяют найти причину | Loki, ELK |\n| **Traces** | Путь запроса через все сервисы; находят узкие места | Tempo, Jaeger |\n\n### Four Golden Signals (Google SRE)\n\n1. **Latency** — время ответа (разделять успешные и ошибки)\n2. **Traffic** — нагрузка (RPS, bytes/sec)\n3. **Errors** — частота ошибок (5xx, таймауты)\n4. **Saturation** — насыщенность ресурсов (CPU%, queue depth)\n\n```promql\n# RED: Rate\nrate(http_requests_total[5m])\n\n# RED: Errors\nrate(http_requests_total{status=~\"5..\"}[5m])\n\n# RED: Duration (p99)\nhistogram_quantile(0.99,\n  rate(http_request_duration_seconds_bucket[5m]))\n```\n\n### OpenTelemetry — единый стандарт\n\nOpenTelemetry (OTel) унифицирует сбор всех трёх типов сигналов через единый API и SDK. Корреляция достигается через `trace_id`: при добавлении его в структурные логи и в Prometheus labels можно переходить от метрики к логам и трейсам одним кликом в Grafana. Стек LGTM (Loki + Grafana + Tempo + Mimir) — современный стандарт 2025.",
+    "options": [],
+    "tags": ["observability", "sre"],
+    "followUps": [
+      {
+        "question": "Чем RED отличается от USE?",
+        "answer": "RED (Rate, Errors, Duration) применяется для измерения работы сервисов с точки зрения пользователя: сколько запросов, сколько упало, сколько ждали. USE (Utilization, Saturation, Errors) — методология Брендана Грегга для диагностики ресурсов инфраструктуры (CPU, память, диск): насколько занят, насколько перегружен, сколько ошибок. RED отвечает на «что происходит с сервисом», USE — «что происходит с железом»."
+      },
+      {
+        "question": "Как связать логи с трейсами?",
+        "answer": "Нужно добавить `trace_id` и `span_id` в каждую строку лога в момент обработки запроса. В Java это делается через MDC: `MDC.put(\"trace_id\", span.getSpanContext().getTraceId())`. В Go — через `slog.InfoContext(ctx, ...)` с атрибутом trace_id из контекста. Grafana позволяет создать derived field в Loki, кликнув по которому вы попадаете напрямую в соответствующий трейс в Tempo."
+      }
+    ]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что гарантирует acks=all у продюсера Kafka в связке с min.insync.replicas=2?",
+    "referenceAnswer": "acks=all требует подтверждения от всех ISR; min.insync.replicas=2 запрещает приём, если синхронных реплик меньше двух — защита от потери при падении лидера.",
+    "explanation": "## acks=all и min.insync.replicas\n\n`acks=all` означает, что продюсер ждёт подтверждения от **всех реплик в ISR** (In-Sync Replicas), а не только от лидера. Сам по себе `acks=all` может давать гарантию записи только на лидера, если ISR содержит одну реплику.\n\n`min.insync.replicas=2` устанавливает минимальный размер ISR для принятия записи:\n\n```\nreplication.factor=3\nmin.insync.replicas=2\nacks=all\n```\n\nПри такой конфигурации:\n- Запись подтверждается после записи как минимум на 2 реплики\n- Если упадёт одна из трёх реплик — запись продолжается\n- Если упадут две — продюсер получит `NotEnoughReplicasException`\n- Терпим выпадение 1 из 3 брокеров без потери данных\n\nЭто классический CAP-компромисс: выбираем консистентность в ущерб доступности при сетевых разделах. `unclean.leader.election.enable=false` (по умолчанию) усиливает защиту: out-of-sync реплика не может стать лидером.",
+    "options": [
+      {
+        "id": "с3805",
+        "text": "Сообщение записано только в лидера",
+        "correct": false
+      },
+      {
+        "id": "с9980",
+        "text": "Сообщение подтверждено после записи в требуемое число синхронных реплик",
+        "correct": true
+      },
+      {
+        "id": "e3061",
+        "text": "Exactly-once без идемпотентности",
+        "correct": false
+      },
+      {
+        "id": "г4759",
+        "text": "Глобальный порядок по топику",
+        "correct": false
+      }
+    ],
+    "tags": ["kafka"],
+    "followUps": [
+      {
+        "question": "Как реплика выбывает из ISR?",
+        "answer": "Реплика выбывает из ISR, если отстаёт от лидера дольше чем `replica.lag.time.max.ms` (по умолчанию 30 секунд) — то есть не запрашивает новые сообщения достаточно часто. Причины: I/O-проблемы на брокере, перегрузка сети, длительная GC-пауза (для JVM-процесса Kafka). После устранения проблемы реплика догоняет лидера и автоматически возвращается в ISR."
+      },
+      {
+        "question": "Что такое unclean leader election?",
+        "answer": "Если все ISR-реплики недоступны, `unclean.leader.election.enable=true` позволяет выбрать лидером out-of-sync реплику. Это восстанавливает доступность, но гарантирует потерю данных: реплика не синхронизирована. По умолчанию отключено (false) — то есть приоритет консистентности над доступностью."
+      }
+    ]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой индекс PostgreSQL лучше всего подходит для поиска по полнотекстовым/массивным/jsonb данным?",
+    "referenceAnswer": "GIN индексирует составные значения (массивы, jsonb, tsvector) — много ключей на строку. BRIN — для больших, физически упорядоченных таблиц; B-tree — для равенства/диапазонов скалярных значений.",
+    "explanation": "## Типы индексов PostgreSQL\n\nPostgreSQL предоставляет несколько типов индексов для разных сценариев:\n\n### B-tree (по умолчанию)\nПоддерживает `=`, `<`, `>`, `BETWEEN`, `LIKE 'prefix%'`, `ORDER BY`. Подходит для 95% задач со скалярными значениями.\n\n### GIN (Generalized Inverted Index)\nИндексирует составные типы — массивы, jsonb, tsvector (полнотекстовый поиск). Хранит маппинг «элемент → строки»:\n\n```sql\n-- Индекс для массива тегов\nCREATE INDEX idx_tags ON posts USING GIN(tags);\nSELECT * FROM posts WHERE tags @> ARRAY['postgresql'];\n\n-- Полнотекстовый поиск\nCREATE INDEX idx_fts ON articles\n  USING GIN(to_tsvector('english', body));\n```\n\nGIN быстр при поиске, но медленнее при вставке.\n\n### GiST\nДля геометрических типов (PostGIS), диапазонов и полнотекстового поиска. В отличие от GIN поддерживает операции расстояния.\n\n### BRIN (Block Range Index)\nОчень маленький индекс для больших таблиц с данными, физически упорядоченными на диске (временные метки, автоинкремент):\n\n```sql\nCREATE INDEX idx_created ON events USING BRIN(created_at);\n-- Размер: мегабайты vs гигабайты для B-tree\n```\n\n### Hash\nТолько для операции `=`. Редко превосходит B-tree на практике.",
+    "options": [
+      {
+        "id": "b4613",
+        "text": "B-tree",
+        "correct": false
+      },
+      {
+        "id": "h5003",
+        "text": "Hash",
+        "correct": false
+      },
+      {
+        "id": "g512",
+        "text": "GIN",
+        "correct": true
+      },
+      {
+        "id": "b9025",
+        "text": "BRIN",
+        "correct": false
+      }
+    ],
+    "tags": ["postgres", "indexes"],
+    "followUps": [
+      {
+        "question": "Чем GIN отличается от GiST для полнотекстового поиска?",
+        "answer": "Оба поддерживают полнотекстовый поиск через `tsvector`, но GIN быстрее при чтении (точный поиск без повторной проверки), тогда как GiST меньше по размеру и быстрее обновляется. GiST является lossy индексом — иногда требует перепроверки строки. GIN предпочтителен для статичных или редко обновляемых данных, GiST — когда важна скорость записи."
+      },
+      {
+        "question": "Когда использовать частичный (partial) индекс?",
+        "answer": "Partial index создаётся с условием WHERE и индексирует только нужное подмножество строк. Например, `CREATE INDEX idx_active ON users(email) WHERE status = 'active'` — при запросах к активным пользователям индекс меньше и быстрее. Особенно полезен, когда большинство данных в столбце имеют одно значение (NULL, false), а запросы касаются только меньшинства."
+      }
+    ]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Что делает Service Mesh (напр. Istio) на уровне инфраструктуры?",
+    "referenceAnswer": "Mesh переносит межсервисную коммуникацию (mTLS, retries, circuit breaking, трафик-сплит, телеметрию) в data plane из sidecar-прокси, управляемых control plane, не меняя код сервисов.",
+    "explanation": "## Service Mesh: Istio\n\nService Mesh — инфраструктурный слой, который добавляет сетевые возможности к каждому поду **без изменения кода приложения** через паттерн sidecar proxy.\n\n### Архитектура Istio\n\n```\nControl Plane (istiod):\n  - Pilot: конфигурация маршрутизации\n  - Citadel: выпуск сертификатов mTLS\n  - Galley: валидация конфигурации\n\nData Plane:\n  Pod A [App + Envoy sidecar] ←mTLS→ Pod B [App + Envoy sidecar]\n```\n\n### Возможности\n\n- **mTLS**: взаимная аутентификация между всеми сервисами (zero-trust)\n- **Traffic management**: canary, A/B, circuit breaker, retry, timeout, rate limiting\n- **Observability**: метрики, трейсы, логи — автоматически из sidecar без инструментации приложения\n- **AuthorizationPolicy**: «сервис A может вызывать сервис B только по методу GET /api/*»\n\n```yaml\n# Canary: 10% трафика на v2\nspec:\n  http:\n  - route:\n    - destination: {host: myservice, subset: v1}\n      weight: 90\n    - destination: {host: myservice, subset: v2}\n      weight: 10\n```\n\n### Trade-offs\nSidecar добавляет ~5ms latency и ~50–100MB RAM на pod. Istio Ambient Mesh (1.21+) убирает sidecar в пользу node-level proxy, снижая overhead.",
+    "options": [
+      {
+        "id": "з5156",
+        "text": "Заменяет API Gateway для внешнего трафика",
+        "correct": false
+      },
+      {
+        "id": "в2130",
+        "text": "Выносит mTLS, маршрутизацию, ретраи и телеметрию в sidecar-прокси",
+        "correct": true
+      },
+      {
+        "id": "ш3649",
+        "text": "Шардирует базу данных",
+        "correct": false
+      },
+      {
+        "id": "к2330",
+        "text": "Компилирует контейнеры",
+        "correct": false
+      }
+    ],
+    "tags": ["kubernetes", "mesh"],
+    "followUps": [
+      {
+        "question": "Чем Service Mesh отличается от API Gateway?",
+        "answer": "API Gateway управляет входящим внешним трафиком (north-south): аутентификация, rate limiting, SSL termination, публичные эндпоинты. Service Mesh управляет трафиком между сервисами внутри кластера (east-west): mTLS, наблюдаемость, circuit breaking. Они дополняют друг друга: Gateway — на границе кластера, Mesh — внутри."
+      },
+      {
+        "question": "Когда Service Mesh не нужен?",
+        "answer": "Service Mesh добавляет операционную сложность и ресурсный overhead. Он не нужен для небольших кластеров (2–5 сервисов), когда команда не умеет его эксплуатировать, или когда достаточно простых Kubernetes NetworkPolicy. Начинать стоит с конкретной потребности (mTLS или canary), а не внедрять Mesh ради моды."
+      }
+    ]
+  }
+]

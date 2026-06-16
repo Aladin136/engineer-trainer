@@ -1,0 +1,46 @@
+name: ✅ CI (build check)
+
+# Проверка, что бэкенд и фронтенд собираются. Деплой НЕ делает.
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "trainer/**"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    paths:
+      - "trainer/**"
+
+jobs:
+  backend:
+    name: Backend (go build/vet)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: go mod tidy
+        working-directory: trainer/backend
+        run: go mod tidy
+      - name: go vet
+        working-directory: trainer/backend
+        run: go vet ./...
+      - name: go build
+        working-directory: trainer/backend
+        run: go build ./...
+
+  frontend:
+    name: Frontend (vite build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: install
+        working-directory: trainer/frontend
+        run: npm install
+      - name: build
+        working-directory: trainer/frontend
+        run: npm run build

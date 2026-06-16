@@ -1,0 +1,94 @@
+name: 🚀 Build & Deploy
+
+# Запуск «по кнопке»: вкладка Actions → Build & Deploy → Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Docker-тег образов"
+        required: false
+        default: "latest"
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  # имя владельца репозитория в нижнем регистре
+  OWNER_LC: ${{ github.repository_owner }}
+
+jobs:
+  build:
+    name: Build & push images → GHCR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set lowercase owner
+        run: echo "OWNER_LC=${OWNER_LC,,}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./trainer/backend
+          push: true
+          tags: |
+            ghcr.io/${{ env.OWNER_LC }}/java-go-trainer-backend:latest
+            ghcr.io/${{ env.OWNER_LC }}/java-go-trainer-backend:${{ inputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build & push frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./trainer/frontend
+          push: true
+          tags: |
+            ghcr.io/${{ env.OWNER_LC }}/java-go-trainer-frontend:latest
+            ghcr.io/${{ env.OWNER_LC }}/java-go-trainer-frontend:${{ inputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to VPS over SSH
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copy prod compose to server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT }}
+          source: "trainer/docker-compose.prod.yml"
+          target: "trainer-deploy"
+          strip_components: 1
+
+      - name: Pull & restart on server
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          port: ${{ secrets.SSH_PORT }}
+          script: |
+            set -e
+            cd ~/trainer-deploy
+            echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+            docker compose --env-file .env -f docker-compose.prod.yml pull
+            docker compose --env-file .env -f docker-compose.prod.yml up -d
+            docker image prune -f
+            docker logout ghcr.io

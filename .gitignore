@@ -2,6 +2,7 @@
 .DS_Store
 *.tmp
 *.log
+*.key
 __deltest.txt
 __b.txt
 

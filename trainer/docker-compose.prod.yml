@@ -2,6 +2,11 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    # экономим память на маленькой ноде (нода ~1 ГБ, делим с VPN)
+    command: >
+      postgres -c shared_buffers=64MB -c max_connections=20
+               -c effective_cache_size=128MB -c work_mem=4MB
+    mem_limit: 256m
     environment:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -17,6 +22,7 @@ services:
   backend:
     image: ${BACKEND_IMAGE}
     restart: unless-stopped
+    mem_limit: 160m
     depends_on:
       db:
         condition: service_healthy
@@ -38,6 +44,7 @@ services:
   frontend:
     image: ${FRONTEND_IMAGE}
     restart: unless-stopped
+    mem_limit: 96m
     depends_on:
       - backend
     ports:

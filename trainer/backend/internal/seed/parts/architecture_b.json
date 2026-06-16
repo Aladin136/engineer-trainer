@@ -1,0 +1,287 @@
+[
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясните стратегии репликации: синхронная vs асинхронная, leader-follower vs leaderless. Когда что применять?",
+    "referenceAnswer": "Синхронная: лидер ждёт подтверждения follower — strong consistency, без потери данных при failover, но выше latency. Асинхронная: лидер отвечает сразу — низкая latency, но при падении лидера возможна потеря подтверждённых записей. Leader-follower (master-replica): все записи на лидера, чтения — на followers; failover через Raft/Paxos. Leaderless (Dynamo-style, Cassandra): клиент пишет на W узлов, читает с R; при W+R>N гарантирован overlap. Выбор: финансовые данные — синхронная + leader-follower; read-heavy аналитика — асинхронные реплики; высокая запись + availability — leaderless.",
+    "explanation": "## Стратегии репликации\n\n**Синхронная репликация:**\n```\nClient → Leader → write locally → wait Follower ACK → respond to client\n```\n- Плюс: Strong consistency, гарантия durability\n- Минус: latency = latency лидера + RTT до follower; follower недоступен → blocked\n\n**Асинхронная репликация:**\n```\nClient → Leader → write locally → respond → replicate in background\n```\n- Плюс: Низкая latency, лидер независим от followers\n- Минус: при failover — replication lag = потенциальная потеря данных\n\n**Semi-synchronous** (MySQL default): один follower синхронный, остальные асинхронные — баланс.\n\n**Leader-Follower:**\n- Failover через Raft (etcd, CockroachDB) или Paxos\n- Риск split-brain при ручном failover\n\n**Multi-Leader (Active-Active):**\n- Несколько datacenter принимают записи\n- Conflict resolution: LWW, CRDTs, custom merge\n\n**Leaderless (Cassandra, DynamoDB):**\n- Quorum: `W + R > N` гарантирует overlap минимум на одной ноде\n- Типично: N=3, W=2, R=2\n- Read repair и hinted handoff для eventual consistency\n- Нет координатора → нет SPOF",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что такое replication lag и как он влияет на пользователя?",
+        "answer": "Replication lag — задержка между записью на leader и появлением данных на follower. При asynchronous replication lag может быть от миллисекунд до секунд и выше под нагрузкой. Влияние: пользователь обновил профиль, запрос попал на отставший follower — видит старые данные (нарушение read-your-writes). Решения: критические reads направлять на leader (sync read); session stickiness; track replica version; ждать replica до нужной version (conditional read). Мониторинг: `SHOW SLAVE STATUS` (MySQL), `pg_stat_replication` (PostgreSQL)."
+      },
+      {
+        "question": "Как Cassandra обеспечивает eventual consistency через hinted handoff и read repair?",
+        "answer": "Hinted handoff: при записи на W узлов, если один недоступен, координатор сохраняет «hint» — запись, которую нужно передать позже. Когда узел восстанавливается, hint воспроизводится. Read repair: при чтении с R узлов координатор сравнивает версии — если они расходятся, обновляет отстающие узлы. Существуют read repair synchronous (в запросе) и background (async). Также есть Anti-entropy repair (nodetool repair) — периодическая полная синхронизация через Merkle trees."
+      }
+    ],
+    "tags": ["replication", "consistency", "distributed"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Спроектируйте систему распределённых распределения задач (distributed job scheduler) — аналог cron в масштабе с гарантиями exactly-once выполнения.",
+    "referenceAnswer": "Компоненты: Job Store (PostgreSQL — хранит jobs с cron expression, next_run_at, status), Scheduler (периодически берёт jobs с next_run_at < now через SELECT FOR UPDATE SKIP LOCKED — атомарно, без дублей), Worker Pool (выполняет job, обновляет статус), distributed lock (через SELECT FOR UPDATE или Redis) для предотвращения дублей при multi-instance scheduler. Exactly-once: idempotency key + статус в БД (PENDING→RUNNING→DONE/FAILED), retry через dead letter. Масштабирование: партиционировать jobs по hash(job_id) между scheduler-ами.",
+    "explanation": "## Distributed Job Scheduler: архитектура\n\n**Основные компоненты:**\n```\n[Job Store (PostgreSQL)] ← [Scheduler (polls)] → [Worker Pool]\n         ↓                                              ↓\n  [Job Definitions]                            [Job Execution]\n  [Execution History]                          [Status Updates]\n```\n\n**Job polling без дублей (PostgreSQL):**\n```sql\nBEGIN;\nSELECT id, handler, payload FROM jobs\nWHERE next_run_at <= NOW() AND status = 'PENDING'\nFOR UPDATE SKIP LOCKED  -- атомарно берём одну job, другие scheduler не видят её\nLIMIT 1;\n\n-- Обновляем статус\nUPDATE jobs SET status = 'RUNNING', started_at = NOW() WHERE id = $1;\nCOMMIT;\n-- worker выполняет → UPDATE status='DONE', next_run_at = cron_next(expr)\n```\n\n**`SKIP LOCKED`** — горизонтальное масштабирование без distributed lock: каждый scheduler берёт свой batch без ожидания.\n\n**Exactly-once semantics:**\n- Status machine: PENDING → RUNNING → DONE/FAILED/RETRY\n- При crash worker: heartbeat timeout → job обратно в PENDING (stale detection)\n- Idempotency key для job payload — handler идемпотентен\n\n**Масштабирование:** партиционировать jobs таблицу по `job_type` или hash — каждый scheduler отвечает за свой partition.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как обнаружить зависшие (stuck) jobs и вернуть их в обработку?",
+        "answer": "Worker периодически обновляет heartbeat (`last_heartbeat = NOW()`) для RUNNING jobs. Watchdog процесс (или отдельный scheduler) ищет: `SELECT * FROM jobs WHERE status='RUNNING' AND last_heartbeat < NOW() - INTERVAL '5 minutes'` — это зависшие jobs (worker упал). Переводит их обратно в PENDING с инкрементом retry_count. После N retry (например 3) — переводит в DEAD_LETTER для ручного анализа. Heartbeat interval должен быть значительно меньше timeout (например, 30 сек heartbeat при 5 мин timeout)."
+      },
+      {
+        "question": "Чем этот подход отличается от Quartz Scheduler или Temporal?",
+        "answer": "Quartz (Java) работает in-process или с JDBC clustering — аналогичный подход с row-locking. Он не масштабируется горизонтально без sticky assignment. Temporal.io — полноценный workflow engine с durable execution, event history, automatic retries, versioning workflows. Temporal избыточен для простых cron-jobs, но идеален для сложных multi-step workflows с компенсациями. Собственный DB-based scheduler прост, понятен, нет external dependencies — хорош для < 10K jobs/hour. При больших объёмах рассмотреть Azkaban, Airflow, или Temporal."
+      }
+    ],
+    "tags": ["system-design", "reliability", "distributed", "idempotency"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой алгоритм распределения нагрузки наиболее эффективен для long-polling или streaming соединений с разной длительностью?",
+    "referenceAnswer": "Least Connections направляет новый запрос на сервер с минимальным числом активных соединений — это оптимально когда запросы имеют разную длительность (streaming, long-polling). Round Robin не учитывает текущую загрузку.",
+    "explanation": "## Алгоритмы Load Balancing\n\n**Round Robin**: запросы распределяются по очереди. Эффективен когда все запросы схожи по длительности и серверы одинаковы.\n\n**Weighted Round Robin**: с весами для серверов разной мощности.\n\n**Least Connections**: новый запрос → сервер с min активных connections.\n```\nСервер A: 100 connections (WebSocket, держатся часами)\nСервер B: 10 connections\n→ Новый запрос → Сервер B\n```\nОптимален для streaming, long-polling, WebSocket — запросы занимают slots надолго.\n\n**Least Response Time**: комбинирует min connections + min latency.\n\n**IP Hash**: `hash(client_ip) → server` — sticky sessions без cookie.\n\n**Consistent Hashing**: для cache locality (CDN, cache clusters).\n\n**Random**: простой, хорошо работает при гомогенном пуле.\n\n**Когда что:**\n\n| Алгоритм | Лучше для |\n|---|---|\n| Round Robin | Однородные короткие запросы |\n| Least Connections | WebSocket, streaming, long-polling |\n| IP Hash | Stateful приложения без shared session store |\n| Consistent Hashing | CDN edge, cache proxies |",
+    "options": [
+      { "id": "g1", "text": "Round Robin", "correct": false },
+      { "id": "g2", "text": "IP Hash", "correct": false },
+      { "id": "g3", "text": "Least Connections", "correct": true },
+      { "id": "g4", "text": "Random", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Чем отличается L4 от L7 load balancer и когда использовать каждый?",
+        "answer": "L4 (Transport Layer): работает с TCP/UDP пакетами без понимания содержимого. Быстрый (kernel-level или hardware). Не умеет: route по URL/cookie, SSL termination без дополнительной настройки. Примеры: AWS NLB, HAProxy TCP mode. L7 (Application Layer): понимает HTTP/HTTPS, gRPC. Умеет: route по path/header/cookie, SSL termination, health check по HTTP endpoint, request modification. Примеры: AWS ALB, Nginx, Envoy. Когда L4: non-HTTP (TCP gaming, SMTP), максимальная скорость, L7 overhead недопустим. Когда L7: web applications, API routing, canary deployments."
+      },
+      {
+        "question": "Как обнаружить и исключить упавший сервер в load balancer?",
+        "answer": "Два подхода: Passive health check — наблюдение за реальным трафиком (если сервер возвращает 5xx или timeout в течение N consecutive запросов → mark unhealthy). Active health check — LB периодически (каждые 5-30 сек) отправляет probe request на `/health` endpoint сервера. Если N consecutive проверок провалились → сервер исключается из rotation. При восстановлении: N successful проб → возврат в rotation. AWS ALB: active health check по `/health`, настраиваемый threshold. Envoy: outlier detection (пассивный) + active health check."
+      }
+    ],
+    "tags": ["load-balancing", "scalability", "networking"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Объясните OAuth2 и OpenID Connect. Как правильно хранить токены на клиенте и инвалидировать JWT до истечения срока?",
+    "referenceAnswer": "OAuth2 — протокол авторизации (delegation): клиент получает доступ к ресурсам пользователя без его пароля. OIDC — надстройка для аутентификации: добавляет ID Token с информацией о пользователе. Правила хранения: Access Token — в памяти (JS-переменная), не в localStorage (XSS). Refresh Token — в HttpOnly SameSite cookie (недоступен JS). Инвалидация JWT: сервер не хранит состояние, поэтому: blacklist в Redis с TTL = срок жизни токена; rotation Refresh Token (при использовании → выдать новый + инвалидировать старый); короткий срок Access Token (15 мин) + Refresh Token ротация.",
+    "explanation": "## OAuth2 / OIDC / JWT: правильное применение\n\n**OAuth2 Grant Types:**\n- **Authorization Code + PKCE**: для web/mobile. User → Auth → code → exchange → tokens. PKCE защищает от code interception.\n- **Client Credentials**: M2M (machine-to-machine). Нет пользователя.\n- **Device Code**: TV, IoT без браузера.\n- Implicit и Password Grant — устарели, не использовать.\n\n**JWT Structure:**\n```\nHeader.Payload.Signature\n{alg:RS256}.{sub,exp,iss,aud,...}.{signature}\n```\n\n**Хранение токенов:**\n```\n✅ Access Token → memory (JS variable, не переживает F5)\n✅ Refresh Token → HttpOnly; SameSite=Strict cookie (JS не читает)\n❌ localStorage/sessionStorage → уязвим к XSS (любой скрипт читает)\n```\n\n**Инвалидация JWT до exp:**\n- **Redis blacklist**: `SET revoked:{jti} 1 EX {ttl}`. При каждом запросе проверить — добавляет latency.\n- **Short-lived Access Token** (15 мин): даже при утечке — быстро истекает.\n- **Refresh Token Rotation**: при каждом refresh — выдать новый RT + инвалидировать старый. При повторном использовании старого RT → подозрение на кражу → инвалидировать все RT пользователя.\n\n**Валидация JWT**: signature, exp (не истёк), iss (правильный issuer), aud (токен для нашего сервиса).",
+    "options": [],
+    "followUps": [
+      {
+        "question": "В чём разница между opaque tokens и JWT с точки зрения безопасности?",
+        "answer": "Opaque token — случайная строка (UUID), смысл известен только auth server (lookup в БД при каждом запросе). JWT — self-contained (содержит claims), ресурс-сервер валидирует подпись без обращения к auth server. Безопасность: opaque проще инвалидировать (удалить из БД); JWT нельзя «отозвать» без blacklist. JWT уязвимы при leakage — до exp работают независимо от состояния auth server. Opaque требуют сетевого вызова на каждый request для introspection (latency). На практике: opaque для публичных API (Stripe-style), JWT для internal M2M с коротким TTL."
+      },
+      {
+        "question": "Как реализовать mTLS для M2M аутентификации вместо JWT?",
+        "answer": "mTLS M2M: каждый сервис имеет X.509 сертификат, выданный внутренним CA (Vault PKI, cert-manager). При запросе сервис предъявляет сертификат, получатель проверяет цепочку доверия. Преимущества перед JWT: нет отдельного auth server в критическом пути, сертификат = identity без дополнительного токена, автоматическая ротация (cert-manager обновляет за 30 дней до истечения). Недостаток: сложнее настроить, нет стандартных claims (нужен отдельный механизм авторизации). SPIFFE/SPIRE автоматизирует выдачу SVID сертификатов workload-ам."
+      }
+    ],
+    "tags": ["security", "oauth2", "jwt", "authentication"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что такое Backpressure в контексте распределённых систем и как правильно его реализовать?",
+    "referenceAnswer": "Backpressure — механизм, при котором перегруженный downstream сигнализирует upstream замедлиться. Реализуется через bounded queues (при переполнении — reject с 429), reactive streams (demand signaling), Kafka consumer lag как естественный backpressure, rate limiting upstream.",
+    "explanation": "## Backpressure: управление перегрузкой\n\n**Проблема без backpressure:**\n```\nProducer (fast) → unbounded queue → Consumer (slow)\n→ Queue растёт → OOM → сервис падает\n```\n\n**Backpressure solutions:**\n\n**1. Bounded Queue + Drop:**\n```java\nBlockingQueue<Task> queue = new ArrayBlockingQueue<>(1000); // bounded\nif (!queue.offer(task)) {\n    return ResponseEntity.status(429).build(); // reject, не блокируем\n}\n```\n\n**2. Reactive Streams (Project Reactor/RxJava):**\n- Subscriber сигнализирует сколько элементов готов принять (`request(N)`)\n- Publisher отправляет не более N элементов\n- Встроенный backpressure без явного кода\n\n**3. Kafka Consumer Lag:**\n- Kafka хранит сообщения; consumer читает в своём темпе\n- Consumer lag = естественный буфер\n- При перегрузке consumer → lag растёт → алерт → scale consumers\n\n**4. Load Shedding:**\n- При перегрузке отбрасывать менее приоритетные запросы\n- Graceful degradation: отключить рекомендации, оставить core flow\n\n**5. Rate Limiting upstream:**\n- Возвращаем 429, клиент применяет backoff",
+    "options": [
+      { "id": "h1", "text": "Механизм, при котором upstream сигнализирует downstream об увеличении скорости обработки", "correct": false },
+      { "id": "h2", "text": "Сигнал от перегруженного downstream к upstream замедлить поток данных через bounded queues, reactive demand или 429 responses", "correct": true },
+      { "id": "h3", "text": "Алгоритм шифрования данных при передаче между сервисами", "correct": false },
+      { "id": "h4", "text": "Паттерн репликации данных между регионами", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что такое graceful degradation и как её реализовать на практике?",
+        "answer": "Graceful degradation — при частичном сбое система продолжает работать в ограниченном режиме. Паттерны: Fallback — недоступен Recommendation Service → показать популярные товары из static list. Stale cache — основной источник недоступен → отдать данные из Redis (устаревшие, но лучше ничего). Feature flags (kill switches) — под нагрузкой отключить дорогостоящие фичи (персонализация, A/B тест). Retry with circuit breaker — не ждать таймаута, fast fail. Реализация в коде: Resilience4j Fallback, Netflix Hystrix (deprecated). Принцип: определить «core path» (что должно работать всегда) и «nice-to-have» (что можно отключить)."
+      },
+      {
+        "question": "Как Kafka обеспечивает естественный backpressure?",
+        "answer": "Kafka хранит сообщения в log независимо от скорости consumer. Consumer читает в своём темпе через `poll()` — не push, а pull модель. Consumer lag (разница между последним offset в топике и текущим offset consumer) = буфер. При перегрузке consumer: lag растёт, но producer не блокируется. Мониторинг lag (Kafka consumer group lag metrics) позволяет автоматически масштабировать consumers (Kubernetes KEDA по Kafka lag). Это принципиальное отличие от RabbitMQ push-модели, где при медленном consumer очередь насыщается и producer блокируется."
+      }
+    ],
+    "tags": ["backpressure", "resilience", "scalability"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Спроектируйте систему распределённых блокировок (distributed locks). Каковы подводные камни Redis-based лока и как их решить?",
+    "referenceAnswer": "Простая Redis-реализация: SET lock:resource owner_id NX EX 30 — атомарна, TTL на случай падения держателя, release через Lua скрипт (проверить owner, затем DEL). Подводные камни: 1) GC pause или network delay → lock истёк, другой клиент захватил lock, оба думают что держат → race condition. Решение: fencing tokens (монотонно растущий номер, storage layer отвергает старые токены). 2) Redlock на N нодах — спорный алгоритм (Kleppmann vs Antirez). Альтернатива: ZooKeeper ephemeral nodes + watch — надёжнее, т.к. нет TTL-зависимости.",
+    "explanation": "## Distributed Locks: реализация и проблемы\n\n**Простой Redis lock:**\n```\nSET lock:resource owner_id NX EX 30\n```\n- `NX` — только если не существует (атомарно)\n- `EX 30` — TTL 30 сек (auto-release при падении holder)\n\n**Release через Lua (атомарно):**\n```lua\nif redis.call('get', KEYS[1]) == ARGV[1] then\n  return redis.call('del', KEYS[1])\nend\nreturn 0\n```\nПроверяем owner_id перед удалением — не удалим чужой lock.\n\n**Проблема: GC Pause / Network Delay**\n```\n1. Client A получает lock (TTL=30s)\n2. Client A → GC pause 35 секунд\n3. Lock истёк → Client B захватывает lock\n4. Client A выходит из GC → думает что держит lock\n5. Оба Client A и B работают с ресурсом!\n```\n\n**Решение: Fencing Token**\n- При выдаче lock генерируется монотонно растущий token (1, 2, 3...)\n- Storage layer принимает операцию только если token > last_seen_token\n- Устаревшая операция Client A с token=5 отвергается, если уже был token=6\n\n**ZooKeeper альтернатива:**\n- Ephemeral Sequential node: `/lock/node-00001`\n- Lock у клиента с наименьшим номером\n- При падении клиента — ZK автоматически удаляет ephemeral node → следующий в очереди получает lock\n- Нет проблемы TTL expiry!",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Когда distributed lock — антипаттерн и как его избежать через design?",
+        "answer": "Distributed lock — это симптом неправильного design. Альтернативы: Optimistic locking (версии/ETag) — не блокируем, при конфликте retry. Event sourcing — append-only операции, конфликты разрешаются через event ordering. Single writer per entity — routing всех операций над одним ресурсом на один сервис/actor (Actor Model: Akka, Orleans). Idempotent design — если операция idempotent, можно выполнять параллельно без блокировки. CRDTs для счётчиков и наборов. Правило: если нужен distributed lock → пересмотреть архитектуру, возможно можно обойтись без него."
+      },
+      {
+        "question": "В чём спор Kleppmann vs Antirez по Redlock алгоритму?",
+        "answer": "Martin Kleppmann (2016): Redlock (lock на N/2+1 из N Redis нод) unsafe из-за: 1) timing assumptions — нет гарантий clock accuracy между нодами; 2) GC pauses могут превысить TTL; 3) нет fencing tokens → даже если lock получен корректно, операция после может выполниться после expiry. Antirez (Salvatore Sanfilippo): Redlock достаточно безопасен для large majority of use cases, критика Kleppmann применима к любому distributed lock. Консенсус сообщества: для критических систем используйте ZooKeeper или etcd с fencing tokens; для best-effort locking Redis достаточен."
+      }
+    ],
+    "tags": ["distributed-locks", "redis", "consistency", "reliability"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какая стратегия CDN-инвалидации позволяет инвалидировать большую группу ресурсов одним вызовом без перебора URL по одному?",
+    "referenceAnswer": "Surrogate Keys (Cache Tags): контент тегируется при создании (tag product:123), инвалидация одним вызовом по тегу удаляет все связанные ресурсы. Purge by URL требует перебора каждого URL. Versioning устраняет необходимость инвалидации.",
+    "explanation": "## CDN Cache Invalidation стратегии\n\n**1. Purge by URL:**\n```\nPURGE https://cdn.example.com/images/product-123.jpg\n```\n- Требует знать все URL для инвалидации\n- При 10K продуктов × 5 размеров = 50K запросов на инвалидацию\n- Дорого и медленно при масштабе\n\n**2. Surrogate Keys / Cache Tags (Fastly, Varnish, Cloudflare):**\n```\n# При ответе origin добавляем заголовок:\nSurrogate-Key: product:123 category:electronics\n\n# Инвалидация:\nPOST /purge → {\"tags\": [\"product:123\"]}\n→ Все ресурсы с tag product:123 инвалидируются мгновенно\n```\n- Один вызов → инвалидация сотен страниц, изображений, API ответов\n\n**3. Versioning (лучший для статики):**\n```\nstyle.v3.css → style.v4.css  (новое имя = новый URL)\nimg/logo.abc123.png  (content hash в имени)\n```\n- Нет инвалидации вообще — старые URL остаются в кэше, новые имена кешируются\n- Идеально для JS/CSS/images с деплоем\n\n**4. Short TTL:**\n- `s-maxage=300` (5 мин) — инвалидация не нужна, данные протухнут сами\n- Trade-off: больше запросов к origin\n\n**stale-while-revalidate:**\n- Отдаём stale данные мгновенно, обновляем в фоне — лучший UX",
+    "options": [
+      { "id": "i1", "text": "Purge by URL (перебор каждого URL)", "correct": false },
+      { "id": "i2", "text": "Surrogate Keys / Cache Tags", "correct": true },
+      { "id": "i3", "text": "Versioning файлов (content hash в имени)", "correct": false },
+      { "id": "i4", "text": "Установка TTL=0 для всего контента", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как кешировать API-ответы (JSON) на CDN в отличие от статических файлов?",
+        "answer": "Для API-ответов: использовать `Cache-Control: public, s-maxage=60, stale-while-revalidate=30` — CDN кеширует на 60 сек, следующие 30 сек отдаёт stale пока обновляется. Vary header: `Vary: Accept-Language, Accept-Encoding` — CDN хранит разные версии для разных языков. Surrogate-Key в ответе API — позволяет инвалидацию по событиям (product updated → purge tag product:123). Аутентифицированные запросы: `Cache-Control: private` — только браузер, не CDN. GraphQL сложнее — POST не кешируется стандартно; используют persisted queries (GET) или edge caching по query hash."
+      },
+      {
+        "question": "Что такое Edge Computing и как CDN-провайдеры используют его?",
+        "answer": "Edge Computing — выполнение логики на edge-нодах CDN, ближе к пользователю, без обращения к origin. Примеры: Cloudflare Workers (JavaScript/WASM), Lambda@Edge (AWS, Node.js/Python), Fastly Compute@Edge. Use cases: A/B тестирование без round trip к origin (edge меняет response), геолокация и персонализация по IP, аутентификация JWT на edge (не нагружает backend), image optimization (resize, WebP conversion), bot protection. Ограничения: ограниченные runtime (нет persistent connections, filesystem), cold starts, дороже обычного CDN кеширования."
+      }
+    ],
+    "tags": ["cdn", "caching", "scalability"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Объясните принципы back-of-envelope оценок в System Design. Рассчитайте ёмкость системы чата (мессенджера) для 500M DAU.",
+    "referenceAnswer": "Методология: assumptions → QPS → peak QPS → storage → bandwidth. 500M DAU × 50 сообщений/день = 25B сообщений/день. Write QPS = 25B / 86400 ≈ 290K/s. Peak ≈ 870K/s (×3). Размер сообщения = 100 байт → Storage/день = 290K × 100B × 86400 = 2.5 TB/день, за 5 лет ≈ 4.5 PB. WebSocket connections: 500M DAU × concurrent ratio 20% = 100M concurrent connections → ~1000 серверов по 100K connections. Bandwidth = 290K/s × 100B = 29 MB/s на write path.",
+    "explanation": "## Back-of-Envelope: система чата 500M DAU\n\n**Шаг 1: Assumptions**\n- 500M DAU\n- 50 сообщений/день на пользователя (send + receive)\n- Avg сообщение: 100 байт (текст), медиа — отдельно\n- 20% пользователей онлайн одновременно в peak\n- Retention: 5 лет\n\n**Шаг 2: QPS**\n```\nWrite QPS = 500M × 50 / 86400 = 25B / 86400 ≈ 290K msg/s\nPeak Write QPS = 290K × 3 = 870K msg/s\n```\n\n**Шаг 3: Storage**\n```\nDaily storage = 290K/s × 100B × 86400 = 2.5 TB/day\n5-year storage = 2.5 TB × 365 × 5 = ~4.5 PB\n(с репликацией × 3 = ~13.5 PB)\n```\n\n**Шаг 4: Connections (WebSocket)**\n```\nConcurrent = 500M × 20% = 100M connections\nОдин сервер (4GB RAM) держит ~100K WebSocket connections\nСерверов: 100M / 100K = 1000 серверов\n```\n\n**Шаг 5: Bandwidth**\n```\nWrite bandwidth = 290K/s × 100B = 29 MB/s ≈ 230 Mbps\nRead bandwidth (fanout ×5) = 230 × 5 = 1.15 Gbps\n```\n\n**Вывод**: Cassandra для хранения (high write throughput), WebSocket tier ~1000 серверов, Redis для routing user→server.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Какие «числа, которые нужно знать наизусть» помогают при оценках?",
+        "answer": "Латентности: L1 cache ~0.5ns, RAM ~100ns, SSD random read ~150µs, HDD seek ~10ms, Redis GET ~0.1-1ms, DB query (indexed) ~1-10ms, сеть в DC ~0.5ms, cross-region ~50-150ms. Размеры: символ ASCII = 1 байт, UTF-8 char ≈ 1-4 байта, UUID = 36 байт. Throughput: SSD sequential ~500MB/s, сеть 1GbE = 125MB/s, 10GbE = 1.25GB/s. Мощность сервера: 8-32 cores, 32-256GB RAM, 1-10Gbps NIC. HTTP server: ~10K RPS, с async до 100K+. Эти числа позволяют за минуту оценить feasibility любой архитектуры."
+      },
+      {
+        "question": "Как оценить сколько серверов нужно для 100K RPS REST API?",
+        "answer": "Базовое: один сервер (8 cores, Spring Boot) обрабатывает ~5-10K RPS для типичного CRUD с DB queries. Для 100K RPS: 100K / 5K = 20 серверов (conservative). Уточнения: если запросы CPU-intensive — меньше; если IO-bound с async (WebFlux, Go, Node.js) — один сервер может давать 30-50K+ RPS; если есть кэш и 80% hit rate — реально нагружается только 20% запросов = 4 сервера справятся. Практика: начать с rough estimate × safety factor 2-3, потом нагрузочное тестирование."
+      }
+    ],
+    "tags": ["system-design", "estimation", "scalability"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какое ключевое различие между API Gateway и Service Mesh?",
+    "referenceAnswer": "API Gateway — управляет North-South трафиком (внешние клиенты → сервисы): аутентификация, rate limiting, routing. Service Mesh — управляет East-West трафиком (сервис ↔ сервис внутри кластера): mTLS, circuit breaking, distributed tracing. Они взаимодополняют друг друга.",
+    "explanation": "## API Gateway vs Service Mesh\n\n```\n[External Client]\n       ↓\n[API Gateway] ← North-South трафик\n       ↓\n[Microservice A] ←→ [Microservice B]\n       ↑────── East-West трафик ─────↑\n     [Service Mesh (Envoy sidecars)]\n```\n\n**API Gateway** (North-South):\n- Единая точка входа для внешних клиентов\n- Аутентификация/авторизация (OAuth2, API keys)\n- Rate limiting, quota management\n- SSL termination\n- Request routing, API versioning\n- Request/response transformation\n- Примеры: AWS API Gateway, Kong, Nginx, Apigee\n\n**Service Mesh** (East-West):\n- Управление трафиком между сервисами внутри кластера\n- mTLS (взаимная аутентификация сервисов)\n- Circuit breaking, retries, timeouts — без изменения кода\n- Distributed tracing (автоматически)\n- Traffic shaping (canary, blue-green)\n- Observability (metrics, logs)\n- Реализация: sidecar proxy Envoy рядом с каждым pod\n- Примеры: Istio, Linkerd, Consul Connect\n\n**BFF (Backend For Frontend):** специализированный API Gateway для конкретного клиента (mobile BFF, web BFF) — агрегирует вызовы, адаптирует ответы.",
+    "options": [
+      { "id": "j1", "text": "API Gateway и Service Mesh — это одно и то же, только разные вендоры", "correct": false },
+      { "id": "j2", "text": "API Gateway управляет входящим (North-South) трафиком от внешних клиентов; Service Mesh — внутренним (East-West) трафиком между сервисами", "correct": true },
+      { "id": "j3", "text": "Service Mesh заменяет API Gateway для всех сценариев", "correct": false },
+      { "id": "j4", "text": "API Gateway работает только с gRPC, Service Mesh — только с HTTP", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Какой overhead привносит Istio и когда Service Mesh излишен?",
+        "answer": "Istio: каждый pod получает Envoy sidecar (~50-100MB RAM), весь трафик проходит через proxy (дополнительный hop ~1-5ms). Control plane (Istiod): потребляет ресурсы кластера. Операционная сложность: сотни CRD, сложная конфигурация, отладка сложнее. Когда излишен: небольшое число сервисов (< 10), команда без опыта с service mesh, latency критична настолько, что +5ms неприемлемо. Альтернативы: Linkerd (легче Istio), eBPF-based mesh (Cilium) без sidecar overhead. Service mesh оправдан при 50+ сервисах, когда manual mTLS и observability настройка стала слишком дорогой."
+      },
+      {
+        "question": "Что такое BFF (Backend For Frontend) и когда его применять?",
+        "answer": "BFF — специализированный API Gateway, созданный конкретной frontend-командой для конкретного клиента. Mobile BFF: оптимизированные payload (меньше полей, меньший размер), один вызов вместо N (aggregation). Web BFF: другая гранулярность данных. Зачем: mobile и web имеют разные потребности в данных; один general API вынужден отдавать maximum union всех полей (overfetching). BFF позволяет frontend-команде контролировать API без зависимости от backend-команд. Когда не нужен: API простой и один тип клиента; или GraphQL решает проблему overfetching на уровне запроса."
+      }
+    ],
+    "tags": ["api-gateway", "service-mesh", "microservices", "networking"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Объясните Raft consensus algorithm на концептуальном уровне. Как он обеспечивает fault tolerance и почему N/2+1 кворум?",
+    "referenceAnswer": "Raft — алгоритм консенсуса (Ongaro, 2013), разработанный как понятная альтернатива Paxos. Три роли: Leader, Follower, Candidate. Leader Election: при потере heartbeat follower становится Candidate, запрашивает голоса. Большинство (N/2+1) → новый Leader. Log Replication: клиент → Leader → AppendEntries к Follower-ам → большинство подтвердили → commit. Safety: committed запись никогда не теряется, новый Leader всегда имеет все committed entries. Кворум N/2+1: при N=3 можно потерять 1 ноду; при N=5 — 2 ноды. Нечётное число нод для предотвращения split vote.",
+    "explanation": "## Raft Consensus: ключевые концепции\n\n**Три роли:**\n- **Leader**: единственный принимает записи клиентов, рассылает log entries\n- **Follower**: пассивны, отвечают на запросы Leader и Candidate\n- **Candidate**: временная роль при выборах нового лидера\n\n**Leader Election:**\n```\n1. Follower не получил heartbeat за election timeout (150-300ms random)\n2. Follower → Candidate, incrementing term\n3. Candidate → RequestVote(term, lastLogIndex) → всем\n4. Follower голосует если: term >= своего И log Candidate не отстаёт\n5. Большинство (N/2+1) голосов → стал Leader\n6. Leader рассылает heartbeat (AppendEntries с пустым payload)\n```\n\n**Log Replication:**\n```\nClient → Leader (append entry to log)\nLeader → AppendEntries → Followers\nFollowers → ACK\nBольшинство ACK → Leader commits → применяет к state machine\nLeader сообщает клиенту + уведомляет Followers о commit\n```\n\n**Почему N/2+1 кворум:**\n```\nN=3: кворум=2. Можно потерять 1 ноду.\nN=5: кворум=3. Можно потерять 2 ноды.\nN=2: кворум=2. Потеря 1 ноды = нет кворума.\n```\nПересечение majority гарантирует, что хотя бы 1 нода в каждом кворуме видела все committed entries.\n\n**Применения**: etcd (K8s), CockroachDB, TiKV, Kafka KRaft (заменил ZooKeeper).",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что происходит при network partition в Raft?",
+        "answer": "При partition: если Leader оказывается в minority partition (< N/2+1 нод) — он не может commit новые записи (нет кворума). Minority partition 'застывает'. Majority partition: оставшиеся Followers не получают heartbeat → election timeout → новый Candidate → новый Leader избран (у него большинство голосов). Когда partition разрешается: старый Leader обнаруживает более высокий term у нового Leader → переходит в Follower. Log entries старого Leader, не достигшие кворума, откатываются. Это CP-поведение: minority partition недоступен для записи ради safety."
+      },
+      {
+        "question": "Зачем random election timeout предотвращает split votes?",
+        "answer": "Если все Followers имели бы одинаковый election timeout — при потере Leader все одновременно становились бы Candidates и голосовали бы за себя (split vote — никто не получает большинства). Random timeout (150-300ms) гарантирует, что один Follower с наименьшим timeout станет Candidate первым и, скорее всего, получит голоса от остальных до их timeout. Если split vote всё же произошёл (редко) — каждый Candidate ждёт новый random timeout и election повторяется в следующем term."
+      }
+    ],
+    "tags": ["raft", "consensus", "distributed", "fault-tolerance"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой подход к декомпозиции микросервисов наиболее эффективен для определения правильных границ между сервисами?",
+    "referenceAnswer": "DDD (Domain-Driven Design) с Event Storming и Bounded Contexts: группировка по бизнес-доменам с высокой cohesion внутри и loose coupling между. Декомпозиция по таблицам БД или техническим слоям приводит к distributed monolith.",
+    "explanation": "## Декомпозиция микросервисов: подходы\n\n**Антипаттерн 1: Декомпозиция по таблицам БД**\n- UserService → users table\n- OrderService → orders table\n- ProductService → products table\n→ Каждый service = CRUD враппер над таблицей\n→ Нет бизнес-логики, много cross-service вызовов = distributed monolith\n\n**Антипаттерн 2: Декомпозиция по техническим слоям**\n- DataAccessService, BusinessLogicService, PresentationService\n→ Тесная coupling, нельзя деплоить независимо\n\n**Правильный подход: DDD Bounded Contexts**\n\n**Event Storming воркшоп:**\n1. Выявить все Domain Events (оранжевые стикеры): OrderPlaced, PaymentProcessed, ShipmentDispatched\n2. Сгруппировать связанные события → Bounded Contexts\n3. Каждый BC = кандидат в микросервис\n\n**Принципы правильных границ:**\n- **High cohesion внутри**: всё что меняется вместе — живёт вместе\n- **Loose coupling между**: минимальные зависимости\n- **Single Responsibility**: один BC = один сервис\n- **Team alignment**: Conway's Law — архитектура отражает структуру команд\n\n**Nanoservices антипаттерн**: слишком мелкие сервисы (один endpoint на сервис) — overhead без выгоды.",
+    "options": [
+      { "id": "k1", "text": "Декомпозиция по таблицам базы данных — один сервис на таблицу", "correct": false },
+      { "id": "k2", "text": "DDD с Event Storming и Bounded Contexts — границы по бизнес-доменам с high cohesion", "correct": true },
+      { "id": "k3", "text": "Декомпозиция по техническим слоям (data, business, presentation)", "correct": false },
+      { "id": "k4", "text": "Один микросервис на каждый REST endpoint", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что такое Context Map в DDD и как он помогает при проектировании?",
+        "answer": "Context Map — визуализация отношений между Bounded Contexts. Паттерны отношений: Shared Kernel (общая модель — tight coupling, меняются вместе), Customer-Supplier (upstream BC диктует API, downstream адаптируется), Anti-Corruption Layer (ACL — переводчик между разными моделями, защищает новую систему от legacy модели), Published Language (открытый протокол — Avro schema, OpenAPI). Context Map помогает понять: где нужен ACL при интеграции с legacy, где допустим Shared Kernel, где важно сохранить независимость downstream от upstream."
+      },
+      {
+        "question": "Как правило двух пицц (Amazon) связано с размером микросервиса?",
+        "answer": "«Two-pizza team» (Amazon) — команда, которую можно накормить двумя пиццами: 6-8 человек. Jeff Bezos: если команда больше — она слишком большая. В контексте микросервисов: один сервис = одна небольшая команда (6-8 человек, включая QA и DevOps). Это ограничение задаёт минимальный «размер» сервиса — не слишком мелкий (нельзя поделить работу на команду), не слишком крупный (одна команда не справится). Conway's Law работает в обоих направлениях: правильная структура команд приводит к правильной архитектуре."
+      }
+    ],
+    "tags": ["ddd", "microservices", "bounded-context", "decomposition"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Спроектируйте платёжную систему (Payment System). Какие архитектурные решения обеспечивают correctness, idempotency и audit trail?",
+    "referenceAnswer": "Ключевые принципы: Double-Entry Bookkeeping (каждая транзакция = дебет + кредит, сумма всегда 0), ACID транзакции в PostgreSQL с serializable isolation для проверки баланса. Idempotency: клиент генерирует Idempotency-Key (UUID), сервер хранит {key→result} — повторный запрос возвращает cached result. Audit trail: Event Sourcing — все записи append-only, immutable ledger. Saga для cross-bank transfer: Debit Alice → External transfer → Credit Bob; compensating: Credit Alice при сбое внешнего банка. Fraud detection async через ML pipeline. Reconciliation job ежедневно сверяет с выпиской банка.",
+    "explanation": "## Платёжная система: ключевые архитектурные решения\n\n**1. Double-Entry Bookkeeping:**\n```sql\n-- Каждая транзакция = два entry:\nINSERT INTO ledger_entries VALUES\n  (txn_id, alice_acct, -100.00, 'USD', 'DEBIT'),\n  (txn_id, bob_acct,  +100.00, 'USD', 'CREDIT');\n-- SUM(amount) WHERE account_id = X → текущий баланс\n-- SUM всех balances = 0 (инвариант)\n```\n\n**2. ACID + Serializable Isolation:**\n```sql\nBEGIN ISOLATION LEVEL SERIALIZABLE;\nSELECT balance FROM accounts WHERE id = alice FOR UPDATE;\n-- Проверить баланс >= 100\nINSERT INTO ledger_entries ...;\nCOMMIT;\n```\nSerializable предотвращает double-spend при concurrent requests.\n\n**3. Idempotency:**\n```\nPOST /payments\nIdempotency-Key: 550e8400-e29b-41d4-a716-446655440000\n\n-- Первый запрос: выполнить, сохранить {key → result}\n-- Повторный: вернуть cached result без обработки\n```\n\n**4. Payment Flow:**\n```\n1. Validate (funds, limits, fraud score)\n2. Reserve (pending debit)\n3. Call external processor (Stripe)\n4. Confirm / Rollback reservation  \n5. Update ledger (final entries)\n6. Notify + audit log\n```\n\n**5. Reconciliation:**\nЕжедневный batch job сверяет наш ledger с выпиской от банка/процессора → alerting при расхождениях.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как обработать ситуацию когда external payment processor вернул неоднозначный результат (timeout)?",
+        "answer": "Это классическая проблема «двух генералов» — мы не знаем, выполнилась ли операция на стороне процессора. Стратегия: 1) Retry с idempotency key — отправить тот же запрос снова с тем же ключом. Если процессор получил первый раз — вернёт cached result. 2) Status check endpoint — `GET /payments/{idempotency_key}/status` у Stripe. 3) Webhook fallback — processor присылает webhook о результате. 4) Reconciliation — ночной job сверяет нашу БД с выпиской. Payment должен оставаться в PENDING пока не получен однозначный ответ."
+      },
+      {
+        "question": "Зачем нужен Reconciliation job если есть webhooks?",
+        "answer": "Webhooksненадёжны: 1) Webhook может не доставиться (сеть, наш сервер был недоступен). 2) Webhook может задублироваться. 3) Processor может иметь баг и не отправить webhook. 4) Временные расхождения из-за eventual consistency. Reconciliation — последняя линия защиты: ежедневно скачиваем выписку от банка/Stripe, сравниваем с нашим ledger, находим расхождения. Расхождение = либо наш баг (дважды списали), либо bug процессора (не зачислили). Для регуляторного compliance reconciliation обязателен независимо от webhooks."
+      }
+    ],
+    "tags": ["system-design", "payments", "consistency", "idempotency"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясните паттерны устойчивости: Timeout, Retry с jitter, Circuit Breaker, Bulkhead. Как они взаимодействуют как система защиты?",
+    "referenceAnswer": "Timeout: ограничить время ожидания каждого сетевого вызова (connect timeout + read timeout отдельно). Retry с exponential backoff + jitter: повтор при transient failures; jitter предотвращает thundering herd (все ретраятся одновременно). Circuit Breaker: при превышении порога ошибок — OPEN состояние, fast fail без вызова downstream, периодически пробует восстановиться (HALF-OPEN). Bulkhead: изолировать thread pools для разных downstream — падение одного не исчерпывает ресурсы другого. Комбинация: Timeout → Retry → Circuit Breaker → Bulkhead — многоуровневая защита от каскадных отказов.",
+    "explanation": "## Паттерны устойчивости: система защиты\n\n**Layered defense:**\n```\nВходящий запрос → [Bulkhead] → [Circuit Breaker] → [Timeout] → Downstream\n                                                         ↑\n                                                    [Retry с backoff+jitter]\n```\n\n**Timeout:**\n- Всегда явно: connect timeout (3-5s) и read timeout (5-30s) отдельно\n- Cascading: timeout A→B должен быть < timeout вызова к A\n- Без timeout: ресурсы (threads, connections) заняты навсегда\n\n**Retry с Exponential Backoff + Jitter:**\n```\nBez jitter:  1s, 2s, 4s, 8s (все клиенты ретраятся одновременно → thundering herd)\nС jitter:    1s±0.5s, 2s±1s, 4s±2s (разброс во времени)\n```\n- Retry только idempotent операции\n- Retry budget: не более 10% запросов могут быть ретраями\n- Не retry 4xx (client error), только 5xx и network errors\n\n**Circuit Breaker состояния:**\n```\nCLOSED → [>50% errors за 100 req] → OPEN → [30s timeout] → HALF-OPEN\n  ↑                                                              |\n  └──────── [success probe] ─────────────────────────────────────┘\n```\n\n**Bulkhead:**\n```\n[Payment Thread Pool: 20 threads] ← не затрагивает →  [Inventory Thread Pool: 10 threads]\nPayment service зависает → его 20 threads заняты → Inventory продолжает работать\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как выбрать правильные значения timeout для downstream сервиса?",
+        "answer": "Методология: взять p99 latency downstream сервиса (из метрик/traces) + буфер 50-100%. Например, p99 = 200ms → timeout = 300ms. Отдельно: connect timeout (3-5s — время TCP handshake) обычно выше чем read timeout. Cascading rule: если A вызывает B, а B вызывает C, то timeout(C) < timeout(B) < timeout(A). Иначе C может работать дольше, чем B готов ждать. Мониторинг: процент timeout errors в метриках — если > 1% пересмотреть timeout. Timeout слишком короткий → много false failures; слишком длинный → медленный failover."
+      },
+      {
+        "question": "Почему retry без jitter создаёт thundering herd и как jitter решает это?",
+        "answer": "Сценарий без jitter: 1000 клиентов получили timeout одновременно. Все ждут 1 секунду и ретраятся одновременно → вторая волна из 1000 запросов → downstream перегружен → снова timeout → все ждут 2 секунды → третья волна. Synchronized retry amplifies the problem. Jitter (full jitter: random(0, base * 2^attempt)): каждый клиент ждёт случайное время в диапазоне. 1000 клиентов распределяются по времени → downstream получает равномерный поток вместо пика. AWS SDK, Google Cloud client libraries — все используют exponential backoff с full jitter по умолчанию."
+      }
+    ],
+    "tags": ["resilience", "circuit-breaker", "timeout", "retry"]
+  }
+]

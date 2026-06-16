@@ -1,0 +1,395 @@
+[
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни Kafka Consumer Group и как работает rebalancing. Какие проблемы он создаёт и как их минимизировать?",
+    "referenceAnswer": "Consumer Group — группа консьюмеров, совместно читающих топик; каждая партиция назначается ровно одному участнику. Rebalancing триггерится при вступлении/выходе участника или изменении партиций: все консьюмеры приостанавливают чтение и получают новое назначение. Проблемы: stop-the-world пауза, дублирование сообщений, нарушение идемпотентности. Mitigation: Cooperative Sticky Assignor (только «переезжающие» партиции отзываются), Static Group Membership (group.instance.id), тюнинг session.timeout.ms и max.poll.interval.ms.",
+    "explanation": "## Kafka Consumer Group и Rebalancing\n\nConsumer Group позволяет горизонтально масштабировать чтение: каждая партиция обрабатывается ровно одним консьюмером в группе.\n\n### Триггеры rebalancing\n1. Новый консьюмер вступает в группу\n2. Консьюмер не присылает heartbeat в течение `session.timeout.ms`\n3. Консьюмер превышает `max.poll.interval.ms` между вызовами `poll()`\n4. Изменилось число партиций\n\n### Eager vs Cooperative Rebalancing\n\nEager (default до Kafka 2.4): все консьюмеры отзывают **все** партиции → пауза → новое назначение.\n\nCooperative Incremental (Kafka 2.4+): только «переезжающие» партиции отзываются, остальные продолжают работу.\n\n```java\n// Настройка для минимизации rebalancing\nprops.put(\"partition.assignment.strategy\",\n  \"org.apache.kafka.clients.consumer.CooperativeStickyAssignor\");\nprops.put(\"group.instance.id\", \"consumer-pod-1\"); // Static Membership\nprops.put(\"session.timeout.ms\", \"45000\");\nprops.put(\"heartbeat.interval.ms\", \"15000\");\nprops.put(\"max.poll.interval.ms\", \"300000\");\n```\n\n**Static Group Membership** (`group.instance.id`): при перезапуске консьюмер возвращается с тем же ID, не вызывая rebalancing (до истечения `session.timeout.ms`).\n\nRebalancing — главная причина consumer lag и дублирования: нужно минимизировать его частоту и продолжительность.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что происходит с оффсетами при rebalancing?",
+        "answer": "Перед rebalancing консьюмер должен закоммитить оффсеты — иначе после переназначения партиции новый консьюмер начнёт с последнего закоммиченного оффсета и повторно обработает сообщения. При enable.auto.commit коммит происходит в фоне и может не успеть, что приводит к дублям. Рекомендуется ручной commitSync() в onPartitionsRevoked() callback ConsumerRebalanceListener."
+      },
+      {
+        "question": "Как max.poll.interval.ms провоцирует rebalancing?",
+        "answer": "Если обработка батча занимает больше max.poll.interval.ms, брокер считает консьюмера мёртвым и инициирует rebalancing. Решения: уменьшить max.poll.records, вынести тяжёлую обработку в отдельный пул потоков или увеличить max.poll.interval.ms. Важно понимать, что hearbeat.interval.ms и session.timeout.ms регулируют только живость по heartbeat-треду, а max.poll.interval.ms — по основному треду."
+      },
+      {
+        "question": "Как StaticGroupMembership связана с pod restarts в Kubernetes?",
+        "answer": "Без Static Membership каждый перезапуск пода вызывает rebalancing: старый консьюмер уходит, новый приходит. С group.instance.id новый под \"берёт\" назначение предыдущего без rebalancing (если уложился в session.timeout.ms). Это особенно важно для rolling updates, где поды перезапускаются поочерёдно — без Static Membership возникает каскад rebalancing."
+      }
+    ],
+    "tags": ["kafka", "messaging", "consumer-groups"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Что происходит при включении `unclean.leader.election.enable=true` в Kafka и когда это оправдано?",
+    "referenceAnswer": "Out-of-sync реплика может стать лидером при недоступности всех ISR реплик. Это восстанавливает доступность ценой потенциальной потери данных. Оправдано когда доступность важнее сохранности данных (логи, метрики).",
+    "explanation": "## Unclean Leader Election в Kafka\n\nПо умолчанию `unclean.leader.election.enable=false`: если все ISR-реплики недоступны, партиция остаётся offline — консистентность приоритетнее доступности (CP по CAP).\n\nПри `=true` лидером может стать out-of-sync реплика:\n\n```\nСценарий:\n- replication.factor=3, min.insync.replicas=2\n- Leader (Broker1) упал\n- Follower (Broker2) в ISR, но тоже упал\n- Broker3 — out-of-sync (отстаёт на 1000 сообщений)\n\nunclean.leader.election=false: партиция OFFLINE\nunclean.leader.election=true:  Broker3 становится лидером,\n                                1000 сообщений потеряно\n```\n\n### Когда оправдано?\n\n| Сценарий | Рекомендация |\n|---|---|\n| Финансовые транзакции | `false` — потеря данных недопустима |\n| Логи / метрики | `true` — доступность важнее, потеря нескольких записей терпима |\n| CDC (Debezium) | `false` — иначе downstream получит неполные данные |\n| IoT-телеметрия | `true` — данные оценочные, пробелы допустимы |\n\nАрхитектор должен устанавливать это значение **осознанно на уровне топика**, а не глобально.",
+    "options": [
+      {
+        "id": "a1",
+        "text": "Все брокеры перезапускаются автоматически при потере кворума",
+        "correct": false
+      },
+      {
+        "id": "a2",
+        "text": "Out-of-sync реплика может стать лидером, что восстанавливает доступность ценой потенциальной потери данных",
+        "correct": true
+      },
+      {
+        "id": "a3",
+        "text": "Гарантируется exactly-once доставка при любых сбоях",
+        "correct": false
+      },
+      {
+        "id": "a4",
+        "text": "Consumer group автоматически переключается на другой топик",
+        "correct": false
+      }
+    ],
+    "followUps": [
+      {
+        "question": "Как min.insync.replicas защищает от потери данных?",
+        "answer": "min.insync.replicas=2 при replication.factor=3 означает: если ISR содержит менее двух реплик, продюсер с acks=all получит NotEnoughReplicasException вместо того чтобы записать данные только на лидера. Это предотвращает ситуацию когда после падения лидера единственная реплика оказывается out-of-sync."
+      },
+      {
+        "question": "Как настроить разные политики надёжности для разных топиков?",
+        "answer": "unclean.leader.election.enable, min.insync.replicas, retention.ms и cleanup.policy можно задавать на уровне отдельного топика через --topic-config при создании или через kafka-configs.sh --alter. Это позволяет в одном кластере иметь топики с разными гарантиями: критичные данные с жёсткой консистентностью и некритичные с высокой доступностью."
+      }
+    ],
+    "tags": ["kafka", "reliability", "consistency"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой режим пулинга PgBouncer обеспечивает наибольшую эффективность использования соединений при типичной OLTP-нагрузке?",
+    "referenceAnswer": "Transaction mode: соединение возвращается в пул после завершения транзакции, что позволяет тысячам клиентов разделять десятки реальных PG-соединений.",
+    "explanation": "## PgBouncer: режимы пулинга\n\nPostgreSQL держит процесс на каждое соединение (~10MB RAM). При 1000 клиентах это 10GB только на процессы. PgBouncer мультиплексирует клиентские соединения на меньшее число реальных PG-соединений.\n\n### Три режима\n\n| Режим | Соединение возвращается | Проблемы |\n|---|---|---|\n| **Session** | При закрытии клиента | Минимальный выигрыш |\n| **Transaction** | После COMMIT/ROLLBACK | SET, advisory locks, prepared statements ограничены |\n| **Statement** | После каждого запроса | Только autocommit, нет multi-statement транзакций |\n\n**Transaction mode** — оптимален для OLTP: один реальный коннект обслуживает множество клиентов поочерёдно.\n\n```ini\n[pgbouncer]\npool_mode = transaction\nmax_client_conn = 5000    # Клиентских соединений\ndefault_pool_size = 25    # Реальных соединений к PG\nserver_idle_timeout = 600\n```\n\n### Ограничения transaction mode\n\n```sql\n-- НЕ работает в transaction mode:\nSET search_path = myschema;  -- сбрасывается после транзакции\nPREPARE myplan AS SELECT ...;  -- не сохраняется\nSELECT pg_advisory_lock(123);  -- опасно!\n```\n\nДля приложений использующих SET/advisory locks нужно Session mode или специальные `server_reset_query` хуки.",
+    "options": [
+      {
+        "id": "b1",
+        "text": "Session mode — безопаснее всего",
+        "correct": false
+      },
+      {
+        "id": "b2",
+        "text": "Transaction mode — возврат соединения после транзакции",
+        "correct": true
+      },
+      {
+        "id": "b3",
+        "text": "Statement mode — минимальное время удержания",
+        "correct": false
+      },
+      {
+        "id": "b4",
+        "text": "Все режимы одинаково эффективны",
+        "correct": false
+      }
+    ],
+    "followUps": [
+      {
+        "question": "Почему prepared statements не работают в transaction mode?",
+        "answer": "Prepared statements в PostgreSQL привязаны к конкретному серверному соединению. В transaction mode клиент после транзакции может получить другое физическое соединение к PG, на котором PREPARE не выполнялся. Решение: использовать pgBouncer с prepared_statements=1 (PgBouncer 1.22+, пересылает PREPARE на все соединения) или параметр server_reset_query_always."
+      },
+      {
+        "question": "Как HikariCP взаимодействует с PgBouncer?",
+        "answer": "HikariCP — пул на стороне приложения, PgBouncer — на стороне сервера. Их комбинируют: HikariCP с небольшим пулом (10-20 соединений) → PgBouncer в transaction mode → PostgreSQL с минимальным числом серверных соединений. Важно выравнивать default_pool_size PgBouncer с maximum-pool-size HikariCP, иначе клиенты будут ждать."
+      }
+    ],
+    "tags": ["postgres", "connection-pooling", "performance"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как спроектировать zero-downtime деплой с изменением схемы базы данных PostgreSQL? Опиши паттерн Expand-Contract.",
+    "referenceAnswer": "Expand-Contract: Фаза 1 (Expand) — добавляем новые колонки/таблицы как nullable без constraints; деплоим новый код который пишет в обе схемы. Фаза 2 (Migrate) — батч-миграция данных, не блокирующая таблицу. Фаза 3 (Contract) — удаляем старые колонки после вывода старого кода. Ключевые инструменты: pg_repack для перестройки без ACCESS EXCLUSIVE lock, Flyway/Liquibase для версионирования. DDL в PG 11+ (ADD COLUMN с constant default) не блокирует.",
+    "explanation": "## Zero-Downtime DB Migration: Expand-Contract\n\nПроблема: во время rolling update одновременно работают v1 и v2 кода. Любая DDL-операция блокирующая таблицу (ALTER TABLE с NOT NULL, переименование колонки) нарушит работу одной из версий.\n\n### Три фазы\n\n**Фаза 1 — Expand (добавляем, не удаляем):**\n```sql\n-- Безопасно: nullable без дефолта — не перезаписывает таблицу\nALTER TABLE orders ADD COLUMN new_status VARCHAR(50);\n\n-- Деплой v2: пишет в OLD и NEW колонки одновременно\n```\n\n**Фаза 2 — Migrate:**\n```sql\n-- Батч-обновление, не блокирует таблицу\nDO $$\nDECLARE r RECORD;\nBEGIN\n  FOR r IN SELECT id FROM orders WHERE new_status IS NULL\n           ORDER BY id LIMIT 1000\n  LOOP\n    UPDATE orders SET new_status = status WHERE id = r.id;\n  END LOOP;\nEND;\n$$;\n```\n\n**Фаза 3 — Contract (после вывода v1):**\n```sql\nALTER TABLE orders ALTER COLUMN new_status SET NOT NULL;\nALTER TABLE orders DROP COLUMN status;\n```\n\n### Опасные DDL в PostgreSQL\n\n| Операция | Блокировка | Альтернатива |\n|---|---|---|\n| ADD COLUMN NOT NULL без default | ACCESS EXCLUSIVE | Nullable сначала, NOT NULL потом |\n| DROP COLUMN | ACCESS EXCLUSIVE | Expand-Contract |\n| CREATE INDEX | ShareLock (блокирует записи) | CREATE INDEX CONCURRENTLY |\n| ADD CONSTRAINT | ACCESS EXCLUSIVE | NOT VALID → VALIDATE CONSTRAINT |\n\n`pg_repack` перестраивает таблицу онлайн без длительной блокировки.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как безопасно добавить NOT NULL constraint на существующую таблицу?",
+        "answer": "Нельзя сразу ALTER TABLE ADD COLUMN NOT NULL без дефолта на большой таблице — это ACCESS EXCLUSIVE lock на всё время записи. Правильно: 1) ADD COLUMN nullable, 2) заполнить данные батчами, 3) ADD CHECK (col IS NOT NULL) NOT VALID (быстро, без проверки), 4) VALIDATE CONSTRAINT (поэтапно). В PostgreSQL 12+ NOT VALID + VALIDATE занимает только ShareUpdateExclusiveLock при валидации."
+      },
+      {
+        "question": "Как CREATE INDEX CONCURRENTLY отличается от обычного CREATE INDEX?",
+        "answer": "CREATE INDEX берёт ShareLock и блокирует INSERT/UPDATE/DELETE на время построения. CREATE INDEX CONCURRENTLY делает два прохода с минимальными блокировками, не мешая DML. Но занимает дольше, потребляет больше CPU, и если прерывётся — оставляет INVALID индекс (нужно DROP INDEX CONCURRENTLY и повторить). Всегда используйте CONCURRENTLY для больших production таблиц."
+      }
+    ],
+    "tags": ["postgres", "migrations", "zero-downtime", "cicd"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как работает Outbox Pattern и почему он решает проблему двойной записи (dual write) при интеграции с Kafka?",
+    "referenceAnswer": "Dual write: приложение пишет в БД и публикует в Kafka в двух разных операциях — при сбое между ними данные рассинхронизируются. Outbox: в одной атомарной транзакции с БД-изменением пишем запись в таблицу outbox. Отдельный процесс (polling или CDC через Debezium) читает outbox и публикует в Kafka, помечая запись как sent. Гарантирует at-least-once: событие всегда дойдёт, но может задублироваться (потребитель должен быть идемпотентным).",
+    "explanation": "## Outbox Pattern: решение проблемы Dual Write\n\n### Проблема Dual Write\n\n```\nБез Outbox:\n1. UPDATE orders SET status='shipped'\n2. kafka.send(\"OrderShipped\")  ← если здесь крэш — событие потеряно\n\nИли наоборот:\n1. kafka.send(\"OrderShipped\")  ← событие отправлено\n2. UPDATE orders SET status='shipped' ← крэш — БД не обновлена\n```\n\n### Outbox Pattern\n\n```sql\n-- Атомарная транзакция\nBEGIN;\nUPDATE orders SET status = 'shipped' WHERE id = $1;\nINSERT INTO outbox_events (aggregate_id, event_type, payload, created_at)\nVALUES ($1, 'OrderShipped', $2, NOW());\nCOMMIT;\n```\n\n```sql\n-- Таблица outbox\nCREATE TABLE outbox_events (\n    id BIGSERIAL PRIMARY KEY,\n    aggregate_id UUID NOT NULL,\n    event_type VARCHAR(100) NOT NULL,\n    payload JSONB NOT NULL,\n    created_at TIMESTAMPTZ DEFAULT NOW(),\n    published_at TIMESTAMPTZ\n);\nCREATE INDEX ON outbox_events(published_at) WHERE published_at IS NULL;\n```\n\n### Два способа чтения outbox\n\n**Polling (простой):** scheduler каждые N секунд читает непрочитанные записи и публикует в Kafka.\n\n**CDC через Debezium (рекомендуется):** Debezium читает WAL PostgreSQL, перехватывает INSERT в outbox таблицу и публикует в Kafka с минимальной задержкой и без нагрузки на БД.\n\nПотребители Kafka должны быть идемпотентными (дедупликация по aggregate_id + event_type).",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Чем Outbox отличается от Transactional Messaging в Spring?",
+        "answer": "Spring Transactional Outbox (Spring Modulith) реализует тот же паттерн, но автоматически через @ApplicationModuleListener и встроенные таблицы. Spring сам управляет outbox таблицей и polling. Для production-grade решений с Debezium CDC лучше реализовать outbox вручную — это даёт контроль над структурой событий и гарантирует near-realtime публикацию без polling задержки."
+      },
+      {
+        "question": "Как обрабатывать старые записи в outbox таблице?",
+        "answer": "После успешной публикации нужно либо удалять записи, либо помечать published_at. Рекомендуется помечать и удалять батч-джобом через некоторое время (например, через 24ч) для возможности аудита и дебага. Без очистки outbox таблица бесконечно растёт. Партиционирование по created_at (RANGE) позволяет эффективно удалять старые партиции через DROP TABLE PARTITION."
+      }
+    ],
+    "tags": ["kafka", "messaging", "patterns", "postgres"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Опиши архитектуру GitOps с ArgoCD: как работает reconciliation loop, в чём разница с push-based CI/CD?",
+    "referenceAnswer": "GitOps: Git — единственный источник истины. ArgoCD (pull-based) наблюдает за Git-репозиторием и синхронизирует кластер с желаемым состоянием. Reconciliation loop: ArgoCD периодически (или по webhook) сравнивает Git с кластером → при расхождении автоматически применяет изменения (selfHeal) или алертит. Отличие от push: CI pipeline больше не имеет доступа к кластеру — он только обновляет образ в Git. Безопаснее: меньше прав у CI, rollback = git revert, полный аудит через git log.",
+    "explanation": "## GitOps с ArgoCD: архитектура и reconciliation\n\n### Push-based vs Pull-based (GitOps)\n\n```\nPush-based (традиционный CI/CD):\nGitHub Actions → kubectl apply → K8s cluster\n↑ CI нужны credentials к кластеру!\n\nGitOps (Pull-based):\nGitHub Actions → git push image tag → Git repo\n                                          ↑\n                                     ArgoCD наблюдает\n                                          ↓\n                                     K8s cluster\n↑ Только ArgoCD имеет credentials к кластеру!\n```\n\n### Reconciliation Loop\n\n```yaml\napiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: order-service\nspec:\n  source:\n    repoURL: https://github.com/myorg/k8s-configs\n    targetRevision: main\n    path: apps/production/order-service\n  destination:\n    server: https://kubernetes.default.svc\n    namespace: production\n  syncPolicy:\n    automated:\n      prune: true      # удалять ресурсы отсутствующие в Git\n      selfHeal: true   # откатывать ручные изменения в кластере\n    syncOptions:\n    - CreateNamespace=true\n```\n\nArgoCD каждые 3 минуты (или мгновенно по webhook) сравнивает Git с кластером. При расхождении (drift) автоматически применяет изменения.\n\n### Преимущества\n- Rollback = `git revert` (мгновенно)\n- Аудит через git log с PR approval\n- Меньше прав у CI (не нужны k8s credentials)\n- Drift detection из коробки",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как организовать обновление image tag в GitOps-репозитории из CI?",
+        "answer": "CI pipeline после успешной сборки образа запускает скрипт (или использует ArgoCD Image Updater), который делает git commit в config-репозиторий с новым тегом образа. ArgoCD подхватывает изменение и деплоит. Важно: config-репозиторий отдельен от app-репозитория (separation of concerns). ArgoCD Image Updater может автоматически следить за registry и обновлять теги по semver или latest."
+      },
+      {
+        "question": "Как обращаться с секретами в GitOps?",
+        "answer": "Секреты нельзя коммитить в Git открытым текстом. Решения: Sealed Secrets (Bitnami) — шифруют Secret публичным ключом кластера, в Git хранится зашифрованный SealedSecret. External Secrets Operator — в Git только ссылки на секреты в AWS SM/Vault, реальные значения не покидают хранилище. Второй подход рекомендуется для production: меньше ключей управления, централизованная ротация."
+      }
+    ],
+    "tags": ["cicd", "kubernetes", "gitops"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой тип Redis persistence обеспечивает минимальную потерю данных при сбое сервера?",
+    "referenceAnswer": "AOF с appendfsync=always: каждая команда синхронизируется на диск немедленно. Потеря данных при сбое — максимум одна незавершённая команда.",
+    "explanation": "## Redis Persistence: RDB vs AOF\n\n### RDB (Redis Database Snapshot)\n- Периодический snapshot через fork()\n- `save 900 1` — снимок если минимум 1 изменение за 15 минут\n- Потеря данных: всё с момента последнего snapshot (минуты)\n- Быстрое восстановление (binary format)\n\n### AOF (Append-Only File)\nЛогирует каждую команду записи. Три режима:\n\n| appendfsync | Потеря при сбое | Производительность |\n|---|---|---|\n| `always` | Максимум 1 команда | Медленно (fsync на каждую запись) |\n| `everysec` | До 1 секунды данных | Баланс (default) |\n| `no` | Несколько секунд | Быстро, OS решает когда flush |\n\n```redis\n# redis.conf для максимальной надёжности\nappendonly yes\nappendfsync always\n\n# Или баланс надёжности и производительности\nappendonly yes\nappendfsync everysec\n\n# Компактификация AOF\nauto-aof-rewrite-percentage 100\nauto-aof-rewrite-min-size 64mb\n```\n\n### Рекомендация\nКомбинируйте RDB + AOF с `everysec`: RDB для быстрого восстановления, AOF для минимальной потери данных (не более 1 секунды).",
+    "options": [
+      {
+        "id": "c1",
+        "text": "RDB с сохранением каждую секунду",
+        "correct": false
+      },
+      {
+        "id": "c2",
+        "text": "AOF с appendfsync=always",
+        "correct": true
+      },
+      {
+        "id": "c3",
+        "text": "AOF с appendfsync=everysec",
+        "correct": false
+      },
+      {
+        "id": "c4",
+        "text": "Отключить persistence — Redis быстрее без неё",
+        "correct": false
+      }
+    ],
+    "followUps": [
+      {
+        "question": "Почему appendfsync=always значительно медленнее everysec?",
+        "answer": "fsync() заставляет ОС сбросить буфер на диск немедленно и ждёт подтверждения от диска. Это системный вызов с задержкой 1-10ms на HDD или 0.1-1ms на SSD. При appendfsync=always каждая команда Redis ждёт fsync, что ограничивает throughput до ~10-100K ops/sec. С everysec fsync выполняется один раз в секунду фоновым потоком, не блокируя основной."
+      },
+      {
+        "question": "Что такое AOF rewrite и зачем он нужен?",
+        "answer": "AOF накапливает все команды и со временем растёт бесконечно. AOF rewrite (BGREWRITEAOF) создаёт новый компактный AOF, содержащий только минимальный набор команд для воспроизведения текущего состояния (например, SET x 5 вместо SET x 1 + INCR x + INCR x + INCR x + INCR x). Redis делает это автоматически при достижении auto-aof-rewrite-percentage."
+      }
+    ],
+    "tags": ["redis", "persistence", "reliability"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как работают SLI, SLO и Error Budget? Как строить алертинг на основе burn rate, а не пороговых значений?",
+    "referenceAnswer": "SLI — измеримая метрика (p99 latency, availability). SLO — целевое значение SLI (99.9% запросов < 200ms). Error Budget = 100% - SLO = допустимый объём «плохих» событий за период. Burn rate-алертинг: вместо алерта 'error rate > 1%' алертируем когда бюджет сгорает слишком быстро. Multi-window: быстрое окно (1h) ловит острые инциденты, медленное (6h) — тлеющие. Преимущество: алерты коррелируют с реальным impact на пользователей, не на симптомы.",
+    "explanation": "## SLO, Error Budget и Burn Rate Alerting\n\n### Иерархия\n\n```\nSLI: доля успешных запросов за 30 дней\nSLO: 99.9% (= error rate ≤ 0.1%)\nError Budget: 0.1% × 30d × 24h × 60m = 43.2 минуты\n```\n\n### Burn Rate Alerting\n\n**Проблема порогов:** алерт `error_rate > 1%` срабатывает при коротком spike не влияющем на SLO. Или не срабатывает при постоянном 0.2% error rate, который за месяц исчерпает бюджет.\n\n**Burn rate = текущий расход бюджета / нормальный расход.**\nПри burn rate = 1 бюджет исчерпается точно в конце периода.\nПри burn rate = 14.4 бюджет исчерпается за 2 часа.\n\n```yaml\n# Prometheus: multi-window burn rate alerts\ngroups:\n- name: slo_alerts\n  rules:\n  # Быстрое сгорание: 2% за 1 час (критично)\n  - alert: HighBurnRate\n    expr: |\n      (\n        rate(http_requests_total{status=~\"5..\"}[1h]) /\n        rate(http_requests_total[1h])\n      ) > 14.4 * 0.001\n    for: 2m\n    labels:\n      severity: critical\n\n  # Медленное сгорание: 5% за 6 часов (предупреждение)\n  - alert: MediumBurnRate\n    expr: |\n      (\n        rate(http_requests_total{status=~\"5..\"}[6h]) /\n        rate(http_requests_total[6h])\n      ) > 6 * 0.001\n    for: 15m\n    labels:\n      severity: warning\n```\n\n### Преимущества\n- Алерты = реальный impact на пользователей\n- Меньше ложных срабатываний\n- Автоматический feature freeze при исчерпании бюджета",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как выбрать правильное значение SLO?",
+        "answer": "SLO должен отражать реальные ожидания пользователей, а не технические возможности. Методология: 1) измерить исторический уровень надёжности, 2) провести user research (что пользователи замечают), 3) SLO = чуть ниже текущего уровня чтобы был реалистичным. Не устанавливать 100% или 99.999% если не можете это обеспечить — пустой SLA дискредитирует процесс. SLA клиенту = SLO минус буфер (обычно 0.1-1%)."
+      },
+      {
+        "question": "Что делать при исчерпании error budget?",
+        "answer": "Google SRE: при исчерпании бюджета замораживается выкатка новых фич — команда переключается на reliability. Это создаёт правильный инцентив: разработчики заинтересованы в надёжности, потому что иначе не могут деплоить фичи. Формализуется в Error Budget Policy: документ определяющий что происходит при X% исчерпания бюджета."
+      },
+      {
+        "question": "Как считать availability SLI для микросервисного приложения?",
+        "answer": "Считайте availability на уровне пользователского запроса (user-facing journey), а не на уровне внутренних сервисов. Если 3 сервиса участвуют в одном запросе, composite availability = A1 × A2 × A3. При 99.9% каждый — итого 99.7%. Это обосновывает инвестиции в resilience паттерны (circuit breaker, retry) и показывает реальный риск для пользователя."
+      }
+    ],
+    "tags": ["observability", "sre", "alerting"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что делает `kubectl rollout undo deployment/myapp` и когда этого недостаточно?",
+    "referenceAnswer": "Команда откатывает Deployment к предыдущей версии ReplicaSet (предыдущему image/конфигу). Недостаточно при: incompatible DB-схеме (старый код не работает с новой схемой), когда нужно откатить конкретную версию (не предыдущую), или когда изменились ConfigMap/Secret не отслеживаемые Deployment revision.",
+    "explanation": "## kubectl rollout undo: как работает и ограничения\n\n### Механизм\n\nKubernetes хранит историю ReplicaSet для Deployment (до `revisionHistoryLimit`, default=10).\n\n```bash\n# Просмотр истории\nkubectl rollout history deployment/myapp\n# REVISION  CHANGE-CAUSE\n# 1         kubectl apply --image=myapp:1.0\n# 2         kubectl apply --image=myapp:1.1  ← текущий\n\n# Откат к предыдущей\nkubectl rollout undo deployment/myapp\n\n# Откат к конкретной ревизии\nkubectl rollout undo deployment/myapp --to-revision=1\n\n# Статус отката\nkubectl rollout status deployment/myapp\n```\n\n### Когда недостаточно?\n\n```\n1. DB migration несовместима с v1 кодом:\n   v2 выполнила ALTER TABLE → v1 при откате не работает\n   Решение: Expand-Contract, backward-compatible migrations\n\n2. ConfigMap/Secret изменились:\n   rollout undo откатывает только Pod template,\n   не ConfigMap — нужно откатывать отдельно\n\n3. Stateful ресурсы (PVC, StatefulSet):\n   undo не помогает с данными\n\n4. Зависимые сервисы ожидают новый API:\n   откат сломает downstream потребителей\n```\n\n### Лучший подход: Argo Rollouts\n\nArgo Rollouts с canary + автоматическим анализом метрик откатывает автоматически при деградации SLO ещё до полного раскатывания.",
+    "options": [
+      {
+        "id": "d1",
+        "text": "Пересоздаёт все поды с нуля из нового образа",
+        "correct": false
+      },
+      {
+        "id": "d2",
+        "text": "Возвращает Deployment к предыдущему ReplicaSet (образу и конфигурации)",
+        "correct": true
+      },
+      {
+        "id": "d3",
+        "text": "Откатывает все изменения включая ConfigMap и Secrets",
+        "correct": false
+      },
+      {
+        "id": "d4",
+        "text": "Удаляет текущий Deployment и создаёт новый",
+        "correct": false
+      }
+    ],
+    "followUps": [
+      {
+        "question": "Как настроить автоматический rollback в Argo Rollouts?",
+        "answer": "Argo Rollouts AnalysisTemplate позволяет задать метрики успеха canary: если error rate или latency выходит за пределы — rollout автоматически останавливается и откатывается. Конфигурируется через AnalysisTemplate с queries к Prometheus. Это убирает human error из процесса отката и делает canary deployment безопасным по умолчанию."
+      },
+      {
+        "question": "Что такое revisionHistoryLimit и как он влияет на возможность отката?",
+        "answer": "revisionHistoryLimit в spec Deployment определяет сколько старых ReplicaSet сохраняется (default=10). При revisionHistoryLimit=0 история не хранится и rollout undo невозможен. Уменьшение лимита экономит ресурсы etcd, но ограничивает глубину отката. В production рекомендуется значение 5-10 для баланса между возможностью отката и потреблением ресурсов."
+      }
+    ],
+    "tags": ["kubernetes", "cicd", "deployments"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как работает Kafka Schema Registry и какие режимы совместимости схем существуют? Почему это критично для production?",
+    "referenceAnswer": "Schema Registry хранит Avro/Protobuf/JSON-схемы и присваивает им ID. Продюсер при первой отправке регистрирует схему и вставляет schema ID в каждое сообщение (5 байт префикс). Консьюмер читает ID и загружает схему для десериализации. Режимы: BACKWARD (новая схема читает старые сообщения), FORWARD (старая читает новые), FULL (оба), NONE. Критично: без контроля совместимости несовместимое изменение схемы ломает консьюмеров; Registry даёт CI-gate против breaking changes.",
+    "explanation": "## Kafka Schema Registry и эволюция схем\n\n### Как работает\n\n```\n[Producer] → register schema → [Schema Registry] → schema_id=42\n[Producer] → Kafka message: [0x00][schema_id=42][payload bytes]\n[Consumer] ← fetch schema by id ← [Schema Registry]\n[Consumer] → deserialize payload with schema\n```\n\nKafka сообщение = magic byte (0x00) + 4 bytes schema ID + Avro/Protobuf bytes.\n\n### Пример Avro схемы\n\n```json\n{\n  \"type\": \"record\",\n  \"name\": \"OrderEvent\",\n  \"namespace\": \"com.example\",\n  \"fields\": [\n    {\"name\": \"orderId\", \"type\": \"string\"},\n    {\"name\": \"amount\",  \"type\": \"double\"},\n    {\"name\": \"currency\", \"type\": \"string\", \"default\": \"USD\"}\n  ]\n}\n```\n\n### Режимы совместимости\n\n| Режим | Разрешено | Запрещено |\n|---|---|---|\n| BACKWARD | Добавить поле с default | Удалить поле без default |\n| FORWARD | Удалить поле с default | Добавить обязательное поле |\n| FULL | Только поля с default | Любые breaking changes |\n| NONE | Всё | - |\n\n**FULL_TRANSITIVE** — рекомендуется: все версии совместимы друг с другом.\n\n### CI-gate\n\n```bash\n# В CI pipeline перед merge:\nschema-registry-cli test-compatibility \\\n  --schema order-event.avsc \\\n  --subject orders-value \\\n  --registry http://schema-registry:8081\n# Провал = breaking change → PR не мерджится\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Чем Avro лучше JSON для Kafka?",
+        "answer": "Avro сериализует данные в компактный бинарный формат без имён полей (только значения по порядку согласно схеме). Это даёт 3-5x меньший размер сообщения по сравнению с JSON. Кроме того, схема валидируется при сериализации — невозможно отправить сообщение с неправильным типом. Protobuf аналогично компактен, но лучше поддерживает эволюцию схем через field numbers."
+      },
+      {
+        "question": "Как мигрировать с одной схемы на другую несовместимую?",
+        "answer": "При необходимости breaking change: 1) создать новый топик с новой схемой, 2) запустить dual-write: продюсер пишет в оба топика, 3) мигрировать всех консьюмеров на новый топик, 4) удалить старый топик. Альтернатива: subject naming strategy позволяет версионировать схемы через суффикс (orders-v2-value) не меняя правила совместимости субъекта."
+      }
+    ],
+    "tags": ["kafka", "schema-registry", "avro"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как работают NetworkPolicy в Kubernetes? Как реализовать принцип least-privilege для сетевого взаимодействия между подами?",
+    "referenceAnswer": "NetworkPolicy — ресурс K8s, определяющий разрешённый ingress/egress трафик для подов по label-селекторам. По умолчанию все поды могут общаться со всеми (allow-all). Применение дефолтного deny-all NetworkPolicy в каждом namespace плюс явное разрешение только нужных потоков реализует zero-trust. Требует CNI-плагина с поддержкой (Calico, Cilium, Weave) — стандартный kubenet/flannel не поддерживает.",
+    "explanation": "## Kubernetes NetworkPolicy: Zero-Trust Networking\n\n### Дефолтное поведение\n\nБез NetworkPolicy: любой под может обращаться к любому другому поду в кластере (и в других namespace). Это нарушает принцип least privilege.\n\n### Default Deny + Explicit Allow\n\n```yaml\n# 1. Default deny всего входящего трафика в namespace\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: default-deny-ingress\n  namespace: production\nspec:\n  podSelector: {}  # все поды в namespace\n  policyTypes:\n  - Ingress\n\n---\n# 2. Явное разрешение: order-service ← api-gateway\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-api-gateway-to-orders\n  namespace: production\nspec:\n  podSelector:\n    matchLabels:\n      app: order-service\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          app: api-gateway\n    ports:\n    - port: 8080\n      protocol: TCP\n\n---\n# 3. Разрешение обращений к Postgres только из order-service\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-orders-to-postgres\n  namespace: production\nspec:\n  podSelector:\n    matchLabels:\n      app: postgres\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels:\n          app: order-service\n    ports:\n    - port: 5432\n```\n\n### CNI с расширенными возможностями\n\nCilium поддерживает L7 NetworkPolicy (HTTP method/path), DNS-based policy и eBPF для высокой производительности.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как NetworkPolicy влияет на Service Discovery?",
+        "answer": "DNS-запросы (к CoreDNS на порту 53) нужно явно разрешить в egress политике, иначе поды не смогут разрешать имена сервисов. Типичная ошибка: после применения default-deny egress приложение падает с DNS NXDOMAIN. Нужно добавить egress правило разрешающее UDP/TCP на порт 53 к namespace kube-system с label k8s-app: kube-dns."
+      },
+      {
+        "question": "Чем Cilium лучше стандартных NetworkPolicy?",
+        "answer": "Стандартные NetworkPolicy работают на L3/L4 (IP+port). Cilium через eBPF поддерживает L7: можно разрешить GET /api/orders но запретить DELETE /api/orders для конкретного сервиса. Также Cilium поддерживает DNS-based policy (вместо IP), шифрование трафика (WireGuard/IPsec), Hubble для observability network flows без изменения приложений. Это полноценный cloud-native firewall."
+      }
+    ],
+    "tags": ["kubernetes", "security", "networking"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой алгоритм вытеснения Redis лучше всего подходит для сценария кэша с непредсказуемым распределением запросов?",
+    "referenceAnswer": "allkeys-lfu: вытесняет наименее часто используемые ключи. LFU лучше LRU при skewed access patterns — популярные ключи имеют высокий frequency count и не вытесняются даже после периода неактивности.",
+    "explanation": "## Redis Eviction Policies: выбор стратегии\n\nПри достижении `maxmemory` Redis применяет политику вытеснения.\n\n### Сравнение политик\n\n| Policy | Описание | Когда использовать |\n|---|---|---|\n| `noeviction` | Ошибка при записи | Критичные данные, нельзя терять |\n| `allkeys-lru` | LRU среди всех ключей | Uniform access pattern |\n| `volatile-lru` | LRU среди ключей с TTL | Смешанное использование |\n| `allkeys-lfu` | LFU среди всех ключей | Skewed access (80/20) |\n| `volatile-lfu` | LFU среди ключей с TTL | Смешанное + skewed |\n| `allkeys-random` | Случайный | Равномерное распределение |\n| `volatile-ttl` | Вытесняет с наименьшим TTL | Когда TTL = приоритет |\n\n### LRU vs LFU\n\n**LRU** (Least Recently Used): вытесняет ключи к которым не обращались дольше всего. Проблема: после cache scan (KEYS *, HSCAN) все ключи становятся «свежими» и вытесняются популярные данные.\n\n**LFU** (Least Frequently Used): вытесняет ключи с наименьшим счётчиком обращений. Устойчив к scan-паттернам. Лучше для кэша с Pareto-распределением (20% ключей = 80% трафика).\n\n```redis\nmaxmemory 8gb\nmaxmemory-policy allkeys-lfu\n# LFU decay: насколько быстро уменьшается счётчик\nlfu-decay-time 1\n```",
+    "options": [
+      {
+        "id": "e1",
+        "text": "volatile-ttl — выгоняем ключи с истекающим TTL",
+        "correct": false
+      },
+      {
+        "id": "e2",
+        "text": "allkeys-lru — стандартный LRU",
+        "correct": false
+      },
+      {
+        "id": "e3",
+        "text": "allkeys-lfu — LFU устойчив к scan-паттернам и skewed access",
+        "correct": true
+      },
+      {
+        "id": "e4",
+        "text": "noeviction — никогда не вытесняем данные",
+        "correct": false
+      }
+    ],
+    "followUps": [
+      {
+        "question": "Как Cache Stampede (thundering herd) возникает и как его предотвратить?",
+        "answer": "При истечении TTL популярного ключа все параллельные запросы одновременно летят в БД — thundering herd. Решения: 1) Probabilistic early expiration — перевычислять ключ за некоторое время до истечения с вероятностью, 2) Mutex/lock — первый запрос берёт лок и пересчитывает, остальные ждут, 3) Stale-while-revalidate — возвращать устаревшие данные пока фоновый процесс обновляет кэш."
+      },
+      {
+        "question": "Как мониторить hitrate кэша Redis?",
+        "answer": "Команда INFO stats возвращает keyspace_hits и keyspace_misses. Hit rate = hits / (hits + misses). Prometheus экспортёр redis_exporter публикует эти метрики. Целевой hitrate зависит от сценария: для session cache > 95%, для product catalog cache > 80%. Низкий hitrate указывает на неправильный TTL, слишком маленький maxmemory или паттерн доступа не подходящий для кэша."
+      }
+    ],
+    "tags": ["redis", "caching", "performance"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Объясни паттерны Circuit Breaker и Bulkhead. Как они реализуются с Resilience4j в Java-сервисе?",
+    "referenceAnswer": "Circuit Breaker: три состояния (CLOSED→OPEN→HALF-OPEN). В CLOSED считаем ошибки; при превышении threshold переходим в OPEN — запросы отклоняются без обращения к downstream. Через waitDuration пробный запрос в HALF-OPEN. Bulkhead: изолируем thread pool или semaphore для каждого downstream-сервиса, чтобы зависание одного не захватило все потоки. Вместе паттерны реализуют fault isolation: сбой inventory-service не роняет весь order-service.",
+    "explanation": "## Circuit Breaker и Bulkhead с Resilience4j\n\n### Circuit Breaker\n\n```\nCLOSED → (error rate > threshold) → OPEN\nOPEN   → (после waitDuration)    → HALF-OPEN\nHALF-OPEN → (probe request OK)   → CLOSED\nHALF-OPEN → (probe request FAIL) → OPEN\n```\n\n```java\n// Resilience4j CircuitBreaker\nCircuitBreakerConfig config = CircuitBreakerConfig.custom()\n    .failureRateThreshold(50)                    // 50% ошибок → OPEN\n    .waitDurationInOpenState(Duration.ofSeconds(30))\n    .slidingWindowSize(10)                        // по последним 10 запросам\n    .permittedNumberOfCallsInHalfOpenState(3)\n    .recordExceptions(IOException.class, TimeoutException.class)\n    .build();\n\nCircuitBreaker cb = CircuitBreaker.of(\"inventory\", config);\n\n// Применение\nSupplier<Inventory> decorated = CircuitBreaker\n    .decorateSupplier(cb, () -> inventoryClient.getStock(itemId));\n\n// С fallback\nString result = Try.ofSupplier(decorated)\n    .recover(CallNotPermittedException.class,\n             ex -> cachedInventory(itemId))\n    .get();\n```\n\n### Bulkhead (Thread Pool Isolation)\n\n```java\nBulkheadConfig bulkheadConfig = BulkheadConfig.custom()\n    .maxConcurrentCalls(10)   // max одновременных вызовов\n    .maxWaitDuration(Duration.ofMillis(100))\n    .build();\n\nThreadPoolBulkheadConfig tpConfig = ThreadPoolBulkheadConfig.custom()\n    .coreThreadPoolSize(5)\n    .maxThreadPoolSize(10)\n    .queueCapacity(20)\n    .build();\n```\n\n### Почему оба нужны вместе?\n\nBulkhead без CircuitBreaker: поток занят, но downstream продолжает получать запросы → медленные таймауты.\nCircuitBreaker без Bulkhead: пока CB в CLOSED, 1000 потоков могут застрять в медленном downstream.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как настроить timeout в связке с Circuit Breaker?",
+        "answer": "Timeout должен быть короче чем max.poll.interval.ms Kafka (если сервис является Kafka-консьюмером) и разумно маленьким (1-3 сек для синхронных вызовов). Resilience4j TimeLimiter комбинируется с CircuitBreaker: TimeLimiter.decorateFuture() + CircuitBreaker.decorateSupplier(). Таймаут срабатывания влияет на error rate CircuitBreaker — важно что считать ошибкой (только 5xx или включая TimeoutException)."
+      },
+      {
+        "question": "Как тестировать Circuit Breaker поведение?",
+        "answer": "Resilience4j предоставляет CircuitBreakerRegistry и события (CircuitBreakerEvent) для тестирования. WireMock или Testcontainers позволяют имитировать нестабильный downstream: возвращать 500 для X% запросов. Chaos engineering (Chaos Monkey for Spring Boot) инжектирует сбои в runtime. Важно тестировать переходы состояний и fallback поведение, а не только happy path."
+      }
+    ],
+    "tags": ["cloud", "resilience", "patterns", "java"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как устроены Terraform state и remote backend? Что происходит при конкурентном применении изменений?",
+    "referenceAnswer": "Terraform state — JSON-файл mapping конфигурации на реальные ресурсы. Без remote backend state хранится локально (tfstate) — нельзя работать в команде. Remote backend (S3 + DynamoDB): state в S3, distributed lock через DynamoDB prevents concurrent apply. При конкурентном apply второй оператор получает LockConflict error и ждёт. Drift detection: terraform plan показывает расхождение между state и реальным облаком.",
+    "explanation": "## Terraform State и Remote Backend\n\n### Зачем нужен state?\n\nTerraform не запрашивает облако чтобы узнать что уже создано — он читает state файл. State хранит: ID реальных ресурсов, метаданные, зависимости.\n\n```hcl\n# backend.tf — Remote state в AWS\nterraform {\n  backend \"s3\" {\n    bucket         = \"mycompany-terraform-state\"\n    key            = \"production/eks/terraform.tfstate\"\n    region         = \"us-east-1\"\n    encrypt        = true\n    dynamodb_table = \"terraform-state-locks\"  # для locking\n  }\n}\n```\n\n```bash\n# DynamoDB таблица для locking\naws dynamodb create-table \\\n  --table-name terraform-state-locks \\\n  --attribute-definitions AttributeName=LockID,AttributeType=S \\\n  --key-schema AttributeName=LockID,KeyType=HASH \\\n  --billing-mode PAY_PER_REQUEST\n```\n\n### Workflow с locking\n\n```\nOperator 1: terraform apply\n  → Lock DynamoDB (LockID = bucket/key)\n  → apply resources\n  → unlock\n\nOperator 2 (одновременно): terraform apply\n  → попытка Lock → LockConflict!\n  → Error: state is locked by operator1\n```\n\n### State в CI/CD (Atlantis)\n\nAtlantis — GitOps для Terraform: автоматически запускает `plan` на PR и `apply` после approval. Хранит state в remote backend, управляет locking.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что делать при повреждённом или устаревшем state?",
+        "answer": "terraform refresh синхронизирует state с реальным состоянием облака. При расхождении terraform import добавляет существующий ресурс в state. Если state полностью утерян — нужно импортировать все ресурсы вручную (terraform import). Поэтому важно: шифрование и версионирование S3 bucket со state, чтобы была возможность откатиться к предыдущей версии при ошибке."
+      },
+      {
+        "question": "Как организовать state для multi-environment (staging/prod)?",
+        "answer": "Рекомендуется отдельный state файл (отдельный key в S3) для каждого окружения — иначе один terraform apply может случайно задеть prod при работе в staging. Два подхода: Terraform Workspaces (простой, но один backend) или отдельные директории с разными backend конфигурациями (надёжнее, рекомендуется). Atlantis workspace per environment + PR-based workflow — лучшая практика."
+      }
+    ],
+    "tags": ["cloud", "iac", "terraform"]
+  }
+]

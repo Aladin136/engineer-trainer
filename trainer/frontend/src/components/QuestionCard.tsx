@@ -17,6 +17,7 @@ interface QuestionCardProps {
   onNext: (result: AttemptResult) => void
   sessionIndex: number
   sessionTotal: number
+  mode?: 'study' | 'quiz'
 }
 
 type SelfRating = 'again' | 'hard' | 'good' | 'easy'
@@ -29,7 +30,7 @@ const RATING_CONFIG: { key: SelfRating; label: string; color: string; shortcut: 
   { key: 'easy', label: 'Легко', color: 'bg-indigo-600 hover:bg-indigo-500', shortcut: '4' },
 ]
 
-export default function QuestionCard({ question, onNext, sessionIndex, sessionTotal }: QuestionCardProps) {
+export default function QuestionCard({ question, onNext, sessionIndex, sessionTotal, mode = 'study' }: QuestionCardProps) {
   const [revealed, setRevealed] = useState(false)
   const [selectedOption, setSelectedOption] = useState<string | null>(null)
   const [result, setResult] = useState<AttemptResult | null>(null)
@@ -38,9 +39,13 @@ export default function QuestionCard({ question, onNext, sessionIndex, sessionTo
   const [showLevelUp, setShowLevelUp] = useState(false)
   const [userAnswer, setUserAnswer] = useState('')
   const [activeTab, setActiveTab] = useState<CardTab>('answer')
+  // quiz mcq: after answer chosen, waiting for user to click "Next"
+  const [quizMcqAnswered, setQuizMcqAnswered] = useState(false)
   const { addToast } = useToast()
   const { setUser } = useAuth()
   const meta = DIRECTION_META[question.directionSlug] ?? DIRECTION_META.java
+
+  const isQuiz = mode === 'quiz'
 
   const applyResultToUser = (res: AttemptResult) => {
     setUser(prev => {
@@ -100,14 +105,23 @@ export default function QuestionCard({ question, onNext, sessionIndex, sessionTo
           addToast({ type: 'achievement', title: `🏆 ${a.title}`, message: a.description })
         })
       }
-      setTimeout(() => {
-        if (!res.leveledUp) onNext(res)
-      }, 2000)
+      if (isQuiz) {
+        // In quiz mode: show result, wait for explicit "Next" click
+        setQuizMcqAnswered(true)
+      } else {
+        setTimeout(() => {
+          if (!res.leveledUp) onNext(res)
+        }, 2000)
+      }
     } catch {
       addToast({ type: 'error', title: 'Ошибка', message: 'Не удалось сохранить ответ' })
     } finally {
       setLoading(false)
     }
+  }
+
+  const handleQuizNext = () => {
+    if (result) onNext(result)
   }
 
   const levelBadge = question.level === 'architect'
@@ -117,11 +131,16 @@ export default function QuestionCard({ question, onNext, sessionIndex, sessionTo
   const hasExplanation = !!question.explanation
   const hasFollowUps = question.followUps && question.followUps.length > 0
 
+  // In quiz mode: hide explain/followup tabs until answered
+  const canShowExtraTabsInQuiz = isQuiz ? (revealed || quizMcqAnswered) : true
+
   const tabs: { key: CardTab; label: string }[] = [
     { key: 'answer', label: 'Ответ' },
-    ...(hasExplanation ? [{ key: 'explain' as CardTab, label: 'Разобраться' }] : []),
-    ...(hasFollowUps ? [{ key: 'followups' as CardTab, label: `Follow-up (${question.followUps.length})` }] : []),
+    ...(hasExplanation && canShowExtraTabsInQuiz ? [{ key: 'explain' as CardTab, label: 'Разобраться' }] : []),
+    ...(hasFollowUps && canShowExtraTabsInQuiz ? [{ key: 'followups' as CardTab, label: `Follow-up (${question.followUps.length})` }] : []),
   ]
+
+  const showTabs = (question.type === 'mcq' ? quizMcqAnswered || !isQuiz || !!selectedOption : revealed) && tabs.length > 1
 
   return (
     <>
@@ -140,23 +159,10 @@ export default function QuestionCard({ question, onNext, sessionIndex, sessionTo
         transition={{ type: 'spring', stiffness: 300, damping: 25 }}
         className="w-full"
       >
-        {/* Session progress */}
-        <div className="flex items-center justify-between mb-4 text-sm" style={{ color: 'var(--text-muted)' }}>
-          <span>Вопрос {sessionIndex + 1} / {sessionTotal}</span>
-          <div className="flex-1 mx-4 h-1 rounded-full" style={{ backgroundColor: 'var(--surface-3)' }}>
-            <motion.div
-              className={`h-full rounded-full bg-gradient-to-r ${meta.gradient}`}
-              initial={{ width: 0 }}
-              animate={{ width: `${((sessionIndex + 1) / sessionTotal) * 100}%` }}
-              transition={{ duration: 0.4 }}
-            />
-          </div>
-        </div>
-
         {/* Card */}
         <div
           className="rounded-2xl backdrop-blur-sm overflow-hidden"
-          style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border-soft)' }}
+          style={{ backgroundColor: 'var(--surface)', border: `1px solid ${isQuiz ? 'var(--border-mid)' : 'var(--border-soft)'}` }}
         >
           {/* Header */}
           <div className="px-6 pt-6 pb-4" style={{ borderBottom: '1px solid var(--border-soft)' }}>
@@ -183,8 +189,8 @@ export default function QuestionCard({ question, onNext, sessionIndex, sessionTo
             </p>
           </div>
 
-          {/* Tabs (shown after reveal for self questions, always for mcq) */}
-          {(question.type === 'mcq' || revealed) && tabs.length > 1 && (
+          {/* Tabs */}
+          {showTabs && (
             <div
               className="flex gap-1 px-6 pt-3 pb-0"
               style={{ borderBottom: '1px solid var(--border-soft)' }}
@@ -218,17 +224,32 @@ export default function QuestionCard({ question, onNext, sessionIndex, sessionTo
                 userAnswer={userAnswer}
                 onUserAnswerChange={setUserAnswer}
                 activeTab={activeTab}
+                mode={mode}
               />
             ) : (
               <>
                 {activeTab === 'answer' && (
-                  <McqQuestion
-                    question={question}
-                    selectedOption={selectedOption}
-                    onSelect={handleOptionSelect}
-                    result={result}
-                    loading={loading}
-                  />
+                  <>
+                    <McqQuestion
+                      question={question}
+                      selectedOption={selectedOption}
+                      onSelect={handleOptionSelect}
+                      result={result}
+                      loading={loading}
+                    />
+                    {/* Quiz mode: explicit Next button after answer */}
+                    {isQuiz && quizMcqAnswered && result && (
+                      <motion.button
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        onClick={handleQuizNext}
+                        className="mt-4 w-full py-3 rounded-xl font-semibold text-white transition-all"
+                        style={{ background: 'linear-gradient(to right, #6366f1, #8b5cf6)' }}
+                      >
+                        Дальше →
+                      </motion.button>
+                    )}
+                  </>
                 )}
                 {activeTab === 'explain' && hasExplanation && (
                   <MarkdownBlock content={question.explanation} />
@@ -307,7 +328,7 @@ function FollowUpCards({ followUps }: { followUps: { question: string; answer: s
 
 /* ── Self question ──────────────────────────────────────── */
 function SelfQuestion({
-  question, revealed, onReveal, onRate, loading, userAnswer, onUserAnswerChange, activeTab,
+  question, revealed, onReveal, onRate, loading, userAnswer, onUserAnswerChange, activeTab, mode,
 }: {
   question: Question
   revealed: boolean
@@ -317,9 +338,11 @@ function SelfQuestion({
   userAnswer: string
   onUserAnswerChange: (v: string) => void
   activeTab: CardTab
+  mode: 'study' | 'quiz'
 }) {
   const [history, setHistory] = useState<AttemptHistoryItem[]>([])
   const [historyLoaded, setHistoryLoaded] = useState(false)
+  const isQuiz = mode === 'quiz'
 
   useEffect(() => {
     if (revealed && !historyLoaded) {
@@ -338,13 +361,16 @@ function SelfQuestion({
         {/* Textarea for user's own answer */}
         <div>
           <label className="text-xs font-semibold uppercase tracking-wider mb-2 block" style={{ color: 'var(--text-muted)' }}>
-            Ваш ответ (необязательно)
+            {isQuiz ? 'Ваш ответ (обязательно)' : 'Ваш ответ (необязательно)'}
           </label>
           <textarea
             value={userAnswer}
             onChange={e => onUserAnswerChange(e.target.value)}
             rows={4}
-            placeholder="Напишите свой ответ перед тем, как смотреть эталон..."
+            placeholder={isQuiz
+              ? 'Напишите ответ — затем нажмите «Ответить»...'
+              : 'Напишите свой ответ перед тем, как смотреть эталон...'
+            }
             className="w-full px-4 py-3 rounded-xl text-sm resize-none outline-none transition-all duration-200 placeholder:opacity-40 focus:ring-1 focus:ring-indigo-500/50"
             style={{
               backgroundColor: 'var(--surface-2)',
@@ -355,12 +381,18 @@ function SelfQuestion({
         </div>
         <motion.button
           onClick={onReveal}
-          whileHover={{ scale: 1.02 }}
-          whileTap={{ scale: 0.98 }}
-          className="w-full py-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-300 font-semibold hover:bg-indigo-500/20 transition-all duration-200 flex items-center justify-center gap-2"
+          disabled={isQuiz && !userAnswer.trim()}
+          whileHover={{ scale: isQuiz && !userAnswer.trim() ? 1 : 1.02 }}
+          whileTap={{ scale: isQuiz && !userAnswer.trim() ? 1 : 0.98 }}
+          className="w-full py-3 rounded-xl font-semibold flex items-center justify-center gap-2 transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed"
+          style={
+            isQuiz
+              ? { background: 'linear-gradient(to right, #6366f1, #8b5cf6)', color: '#fff' }
+              : { border: '1px solid rgba(99,102,241,0.3)', backgroundColor: 'rgba(99,102,241,0.1)', color: '#a5b4fc' }
+          }
         >
           <ChevronDown className="w-4 h-4" />
-          Показать ответ
+          {isQuiz ? 'Ответить' : 'Показать ответ'}
         </motion.button>
       </div>
     )
@@ -417,8 +449,8 @@ function SelfQuestion({
                 </div>
               )}
 
-              {/* History of past attempts */}
-              {history.length > 0 && (
+              {/* History of past attempts — only in study mode */}
+              {!isQuiz && history.length > 0 && (
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wider mb-2" style={{ color: 'var(--text-muted)' }}>
                     История ответов
@@ -453,7 +485,9 @@ function SelfQuestion({
 
               {/* Rating buttons */}
               <div>
-                <p className="text-xs mb-2 text-center" style={{ color: 'var(--text-muted)' }}>Как вы ответили?</p>
+                <p className="text-xs mb-2 text-center" style={{ color: 'var(--text-muted)' }}>
+                  {isQuiz ? 'Оцените свой ответ (good/easy = зачтено)' : 'Как вы ответили?'}
+                </p>
                 <div className="grid grid-cols-4 gap-2">
                   {RATING_CONFIG.map(r => (
                     <motion.button
@@ -473,11 +507,11 @@ function SelfQuestion({
             </div>
           )}
 
-          {activeTab === 'explain' && hasExplanation && (
+          {activeTab === 'explain' && hasExplanation && !isQuiz && (
             <MarkdownBlock content={question.explanation} />
           )}
 
-          {activeTab === 'followups' && hasFollowUps && (
+          {activeTab === 'followups' && hasFollowUps && !isQuiz && (
             <FollowUpCards followUps={question.followUps} />
           )}
         </motion.div>

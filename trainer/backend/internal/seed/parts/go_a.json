@@ -1,0 +1,316 @@
+[
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни разницу между value semantics и pointer semantics в Go. Когда использовать каждый подход — и чем это отличается от Java?",
+    "referenceAnswer": "По умолчанию Go копирует значения при присваивании и передаче в функцию (value semantics). Pointer semantics — явная передача адреса через *T. Pointer нужен: структура большая или содержит sync.Mutex (нельзя копировать), нужна мутация оригинала, полиморфизм через pointer-receiver методы. Критическое правило: если хоть один метод использует pointer receiver — все должны быть pointer. В Java объекты всегда передаются по ссылке (копируется ссылка), в Go примитивы и структуры копируются по умолчанию.",
+    "explanation": "## Value vs Pointer semantics в Go\n\n```go\n// Value semantics — полная копия\ntype Point struct{ X, Y float64 }\nfunc scale(p Point, f float64) Point {\n    p.X *= f; p.Y *= f\n    return p // новая копия\n}\n\n// Pointer semantics — мутирует оригинал\nfunc scaleInPlace(p *Point, f float64) {\n    p.X *= f; p.Y *= f\n}\n```\n\n**Когда pointer обязателен:**\n- Структура содержит `sync.Mutex` — копирование сломает мьютекс\n- Метод мутирует поля структуры\n- Структура > ~64 байт (дорого копировать)\n- Нужна консистентность метод-сет: если один метод pointer — все pointer\n\n**Отличие от Java:** в Java `new User()` всегда на heap, всегда по ссылке. В Go `User{}` создаётся на стеке, копируется как значение — escape analysis решает, где окажется.\n\n**Частая ошибка Java-разработчика:** делать все методы на pointer receiver «как в Java», даже для маленьких immutable структур типа `time.Time`.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что произойдёт, если скопировать sync.Mutex?",
+        "answer": "Копия mutex — новый, независимый мьютекс с нулевым состоянием. Горутины, блокирующие оригинал, не блокируют копию и наоборот. Если внутри мьютекса есть goroutine-счётчик, копирование в заблокированном состоянии может привести к дедлоку. `go vet` с флагом `copylocks` детектирует передачу Mutex по значению."
+      },
+      {
+        "question": "Как escape analysis влияет на выбор pointer vs value?",
+        "answer": "Escape analysis компилятора определяет, уходит ли переменная за пределы функции. Если возвращаем указатель на локальную переменную — она «убегает» на heap (GC управляет). Если передаём структуру по значению и она не убегает — остаётся на стеке (быстро, без GC). `go build -gcflags=\"-m\"` показывает решения escape analysis. Иногда pointer к большой структуре оказывается дешевле копирования, но не всегда."
+      },
+      {
+        "question": "Можно ли вызвать pointer-receiver метод на неадресуемом значении?",
+        "answer": "Нет. `T{}.Method()` вызовет ошибку компиляции, если Method имеет pointer receiver, так как `T{}` неадресуема. Переменная `var t T; t.Method()` — работает, Go автоматически берёт `&t`. Это важно при возврате из функции: `getT().Method()` не скомпилируется, если getT возвращает T (не *T)."
+      }
+    ],
+    "tags": ["value-semantics", "pointers", "structs", "java-diff"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что произойдёт при выполнении следующего кода?\n```go\nvar m map[string]int\nm[\"key\"] = 1\n```",
+    "referenceAnswer": "Запись в nil map вызывает панику. Чтение из nil map безопасно и возвращает zero value.",
+    "explanation": "## nil map в Go\n\nMap — reference type. Объявление `var m map[string]int` создаёт nil map.\n\n| Операция | Nil map | Результат |\n|---|---|---|\n| Чтение `v := m[\"k\"]` | безопасно | `0, false` |\n| Запись `m[\"k\"] = 1` | **паника** | `assignment to entry in nil map` |\n| `len(m)` | безопасно | `0` |\n| `delete(m, \"k\")` | безопасно | нет эффекта |\n| `for k, v := range m` | безопасно | 0 итераций |\n\n```go\n// Правильная инициализация:\nm := make(map[string]int)      // пустая map\nm := map[string]int{}          // то же самое\nm := make(map[string]int, 100) // hint для начального размера\n```\n\n**Отличие от Java:** `HashMap` при `new HashMap<>()` уже инициализирован. В Go `var m map[string]int` — nil, нужен явный `make`. Это частая ошибка Java-разработчиков.",
+    "options": [
+      { "id": "m_a1", "text": "Запись пройдёт успешно, m[\"key\"] == 1", "correct": false },
+      { "id": "m_a2", "text": "Паника: assignment to entry in nil map", "correct": true },
+      { "id": "m_a3", "text": "Ошибка компиляции", "correct": false },
+      { "id": "m_a4", "text": "Запись молча игнорируется", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Когда использовать sync.Map вместо map+RWMutex?",
+        "answer": "`sync.Map` оптимален для случаев с большим количеством goroutines, читающих одни и те же ключи, или когда каждый ключ пишется один раз но читается много раз (cache-like). При частых записях или маленьком числе goroutines — `map+RWMutex` быстрее из-за меньшего overhead. `sync.Map` также хорош когда набор ключей disjoint между goroutines."
+      },
+      {
+        "question": "Почему порядок итерации по map рандомизирован?",
+        "answer": "Начиная с Go 1, порядок итерации map намеренно рандомизирован при каждом запуске — чтобы разработчики не полагались на него. До этого порядок был условно предсказуем и некоторые программы случайно зависели от него. Для детерминированного порядка нужно извлечь ключи, отсортировать через `slices.Sort`, затем итерировать."
+      }
+    ],
+    "tags": ["map", "nil", "gotchas", "java-diff"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни, как работает defer: порядок выполнения, захват аргументов, взаимодействие с именованными возвращаемыми значениями.",
+    "referenceAnswer": "Defer откладывает вызов функции до выхода из enclosing-функции. Аргументы вычисляются немедленно при регистрации defer (snapshot). Выполнение в LIFO-порядке. Замыкание в defer захватывает переменную по ссылке — это источник классической ошибки с переменной цикла. Именованные возвращаемые значения доступны в defer и могут быть изменены — это позволяет middleware-паттернам wrap errors или добавлять логику вокруг return.",
+    "explanation": "## defer: детали работы\n\n**LIFO + snapshot аргументов:**\n```go\nfor i := 0; i < 3; i++ {\n    defer fmt.Println(i) // i снимается: 0,1,2\n}\n// Выведет: 2, 1, 0\n```\n\n**Замыкание vs аргумент:**\n```go\nfor i := 0; i < 3; i++ {\n    defer func() { fmt.Println(i) }() // захват по ссылке!\n}\n// Выведет: 3, 3, 3 (i==3 после цикла)\n```\n\n**Именованные возвращаемые значения:**\n```go\nfunc wrapError() (err error) {\n    defer func() {\n        if err != nil {\n            err = fmt.Errorf(\"wrapError: %w\", err)\n        }\n    }()\n    return doWork() // defer видит и может изменить err\n}\n```\n\n**Performance (Go 1.14+):** open-coded defer — компилятор инлайнит defer в простых случаях, аллокации нет (~1–5 нс). Defer внутри цикла — heap аллокация (~100 нс).\n\n**Отличие от Java:** `try-finally` выполняется всегда в порядке объявления. Go `defer` — LIFO, что удобнее для парных операций (lock/unlock, open/close).",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как defer взаимодействует с panic и recover?",
+        "answer": "При панике Go разматывает стек вызовов, выполняя все зарегистрированные defer в LIFO-порядке. `recover()` в defer перехватывает панику и возвращает значение, переданное в `panic()`. После recover паника остановлена, выполнение продолжается нормально после defer. Без recover программа завершается с stack trace."
+      },
+      {
+        "question": "Почему defer в горячем цикле может быть проблемой?",
+        "answer": "Defer внутри цикла не вызывается в конце каждой итерации — только при выходе из функции. Это означает: ресурсы накапливаются (N открытых файлов вместо 1), overhead аллокации defer-frame на каждой итерации. Решение: обернуть тело цикла в отдельную функцию или явно вызывать cleanup без defer."
+      }
+    ],
+    "tags": ["defer", "gotchas", "closures", "named-returns"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как спроектировать систему обработки ошибок в большом Go-сервисе? Опиши стратегию: типы ошибок, wrapping, логирование, boundary handling.",
+    "referenceAnswer": "Ошибки в Go — значения, не исключения. Стратегия: domain error types с кодами (NOT_FOUND, VALIDATION, INTERNAL); нижние слои оборачивают ошибки через fmt.Errorf с %w для сохранения цепочки; логирование только на верхней границе (handler) — дублирование логов антипаттерн; на HTTP/gRPC границе errors.As распаковывает тип и маппит в HTTP status/gRPC code. errors.Is проверяет sentinel errors по цепочке. В Java checked exceptions часто проглатываются; в Go ошибка явно propagate через return.",
+    "explanation": "## Стратегия обработки ошибок в Go-сервисе\n\n**Domain error types:**\n```go\ntype AppError struct {\n    Code    string\n    Message string\n    Cause   error\n}\nfunc (e *AppError) Error() string { ... }\nfunc (e *AppError) Unwrap() error { return e.Cause }\n\nfunc NotFound(msg string, cause error) *AppError {\n    return &AppError{Code: \"NOT_FOUND\", Message: msg, Cause: cause}\n}\n```\n\n**Слои системы:**\n```\nRepository  →  fmt.Errorf(\"repo.FindUser: %w\", err)\nService     →  fmt.Errorf(\"svc.GetUser(id=%d): %w\", id, err)\nHandler     →  errors.As(err, &appErr) → HTTP 404/400/500\n```\n\n**Правила:**\n- Логировать ошибку **один раз** на верхнем уровне\n- Нижние уровни только оборачивают с контекстом\n- `%w` вместо `%v` — сохраняет unwrap-цепочку\n- `errors.Is` для sentinel, `errors.As` для typed errors\n\n**Отличие от Java:** checked exceptions заставляют обрабатывать или объявлять throws. В Go можно проигнорировать `_`, но это явное решение программиста, видимое в коде.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Чем errors.Is отличается от errors.As?",
+        "answer": "`errors.Is(err, target)` проверяет, содержит ли цепочка err конкретный sentinel error (по идентичности). `errors.As(err, &target)` ищет в цепочке первую ошибку заданного типа и записывает её в target. `Is` — для `var ErrNotFound = errors.New(...)`, `As` — для `*ValidationError`. Оба рекурсивно вызывают `Unwrap()`."
+      },
+      {
+        "question": "Как структурировать ошибки для gRPC?",
+        "answer": "gRPC status codes маппируются из domain errors: `NOT_FOUND → codes.NotFound`, `UNAUTHORIZED → codes.Unauthenticated`, `VALIDATION → codes.InvalidArgument`. Используй `status.Errorf(codes.NotFound, \"%s\", msg)` на transport layer. Для богатых ошибок — `google.golang.org/genproto/googleapis/rpc/errdetails` с `BadRequest_FieldViolation`. Клиент получает typed status и может извлечь детали через `status.FromError(err)`."
+      }
+    ],
+    "tags": ["errors", "error-handling", "architecture", "java-diff"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой вывод даст следующий код?\n```go\nfunc f() (result int) {\n    defer func() { result++ }()\n    return 1\n}\nfmt.Println(f())\n```",
+    "referenceAnswer": "defer с именованным возвращаемым значением может изменить результат после return. return 1 устанавливает result=1, затем defer инкрементирует до 2.",
+    "explanation": "## Named return values и defer\n\n`return 1` — это не «немедленный выход». Внутри Go это два шага:\n1. `result = 1` (присваивание именованному возврату)\n2. выполнение всех defer\n3. возврат из функции\n\nПоэтому defer видит `result == 1` и может его изменить:\n\n```go\nfunc f() (result int) {\n    defer func() { result++ }() // изменяет после return\n    return 1                    // result = 1, затем defer\n}\n// f() == 2\n```\n\n**Практическое применение — error wrapping:**\n```go\nfunc query(ctx context.Context) (err error) {\n    defer func() {\n        if err != nil {\n            err = fmt.Errorf(\"query: %w\", err)\n        }\n    }()\n    return db.QueryRowContext(ctx, sql).Scan(&result)\n}\n```\n\n**Отличие от Java:** в Java `finally` не может изменить return value через него.",
+    "options": [
+      { "id": "nr_a1", "text": "1", "correct": false },
+      { "id": "nr_a2", "text": "2", "correct": true },
+      { "id": "nr_a3", "text": "0", "correct": false },
+      { "id": "nr_a4", "text": "Ошибка компиляции", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Когда именованные возвращаемые значения полезны, а когда вредны?",
+        "answer": "Полезны: для документирования смысла возвращаемых значений в сигнатуре (`func stats() (mean, stddev float64)`), для defer-based error wrapping, для `return` без аргументов в короткой функции. Вредны: в длинных функциях с несколькими return — непонятно, что реально вернётся; naked return (`return`) без значений в длинных функциях ухудшает читаемость. Команда Go рекомендует использовать именованные returns только если они документируют или нужны в defer."
+      }
+    ],
+    "tags": ["defer", "named-returns", "gotchas"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Опиши goroutine leak: как возникает, как обнаружить, как предотвратить. Приведи пример классической утечки.",
+    "referenceAnswer": "Goroutine leak — горутина заблокирована навсегда (на channel, mutex, select) и не может завершиться. Классика: unbuffered channel, в который никто не пишет/читает после таймаута; context cancel не слушается в select. Обнаружение: goleak в тестах, pprof goroutine profile, GODEBUG=schedtrace. Предотвращение: всегда слушать ctx.Done() в select; buffered channel (cap=1) если горутина может завершиться раньше receiver; передавать context во все долгоживущие горутины.",
+    "explanation": "## Goroutine leak\n\n**Классическая утечка:**\n```go\nfunc leak(ctx context.Context) {\n    ch := make(chan Result) // unbuffered!\n    go func() {\n        result := slowWork()  // долгая работа\n        ch <- result          // блокируется если ctx уже Done!\n    }()\n    select {\n    case r := <-ch:\n        use(r)\n    case <-ctx.Done():\n        return // горутина утекает!\n    }\n}\n```\n\n**Исправление:**\n```go\nfunc noLeak(ctx context.Context) {\n    ch := make(chan Result, 1) // buffered — горутина не блокируется\n    go func() {\n        result := slowWork()\n        select {\n        case ch <- result:\n        case <-ctx.Done(): // слушаем отмену\n        }\n    }()\n    select {\n    case r := <-ch:\n        use(r)\n    case <-ctx.Done():\n        return\n    }\n}\n```\n\n**Обнаружение в тестах:**\n```go\nfunc TestNoLeak(t *testing.T) {\n    defer goleak.VerifyNone(t) // goleak.uber-go\n    // ... тест\n}\n```\n\n**pprof:** `curl localhost:6060/debug/pprof/goroutine?debug=2` — стеки всех горутин.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как time.After провоцирует goroutine leak?",
+        "answer": "`time.After(d)` создаёт `time.Timer` и возвращает канал. Timer жив до истечения d, даже если select уже выбрал другой case. В цикле: каждая итерация создаёт новый timer, старые накапливаются. Решение: `timer := time.NewTimer(d); defer timer.Stop()` и переиспользовать `timer.Reset(d)` в цикле. Или использовать `context.WithTimeout`."
+      },
+      {
+        "question": "Что такое goleak и как интегрировать в тесты?",
+        "answer": "`go.uber.org/goleak` снимает список горутин до теста и после. Если после теста появились новые горутины, которые не завершились — тест падает с их стеками. Интеграция: `defer goleak.VerifyNone(t)` в начале теста. Для `TestMain`: `goleak.VerifyTestMain(m)`. Можно фильтровать ожидаемые горутины через `goleak.IgnoreTopFunction(\"...\")` для background goroutines фреймворка."
+      }
+    ],
+    "tags": ["goroutines", "concurrency", "memory", "gotchas"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Какое утверждение верно относительно GOMAXPROCS в Kubernetes-контейнере?",
+    "referenceAnswer": "runtime.NumCPU() возвращает количество CPU хоста, игнорируя CPU limits контейнера. Нужен automaxprocs или явная установка.",
+    "explanation": "## GOMAXPROCS в контейнерах\n\n`GOMAXPROCS` определяет количество P (OS threads, выполняющих Go code).\n\n**Проблема в контейнерах:**\n```go\n// runtime.NumCPU() читает /proc/cpuinfo — видит все CPU хоста\n// если хост имеет 32 CPU, а container limit = 0.5 CPU:\nGOMAXPROCS == 32 // но реально доступно 0.5 CPU\n// Результат: 32 goroutines борются за 0.5 CPU → contention, latency spike\n```\n\n**Решение — automaxprocs:**\n```go\nimport _ \"go.uber.org/automaxprocs\"\n// Читает cpu.cfs_quota_us / cpu.cfs_period_us из cgroups\n// Устанавливает GOMAXPROCS = ceil(quota/period)\n// При limits=0.5 → GOMAXPROCS=1\n```\n\n**Или явно в main:**\n```go\nif quota := getCPUQuota(); quota > 0 {\n    runtime.GOMAXPROCS(int(math.Ceil(quota)))\n}\n```\n\n**Отличие от Java:** JVM также страдает от этой проблемы с ForkJoinPool.commonPool() — UseContainerSupport флаг решает в Java 10+.",
+    "options": [
+      { "id": "gmp_a1", "text": "Go runtime автоматически определяет CPU limit контейнера", "correct": false },
+      { "id": "gmp_a2", "text": "runtime.NumCPU() возвращает число CPU хоста, нужен automaxprocs", "correct": true },
+      { "id": "gmp_a3", "text": "GOMAXPROCS всегда равен 1 в контейнере", "correct": false },
+      { "id": "gmp_a4", "text": "Kubernetes автоматически устанавливает GOMAXPROCS через env", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что происходит при GOMAXPROCS=1?",
+        "answer": "При GOMAXPROCS=1 только один P — goroutines выполняются конкурентно (переключение между ними), но не параллельно. Все goroutines на одном OS thread. Это может устранить data races, зависящие от параллелизма, но снизит throughput CPU-bound кода. Для I/O-bound сервисов разница меньше — netpoller работает вне P."
+      }
+    ],
+    "tags": ["runtime", "scheduler", "kubernetes", "performance"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как работает type assertion и type switch в Go? Чем отличается от instanceof и casting в Java?",
+    "referenceAnswer": "Type assertion `v.(T)` извлекает конкретный тип из интерфейса. Unsafe-форма паникует при неверном типе; comma-ok форма `v, ok := i.(T)` безопасна. Type switch позволяет ветвить по типу значения. В Java instanceof + cast — compile-time partial check, runtime check. Go type assertion — runtime check с явным ok-паттерном. После Go 1.18 появился `any` как alias для `interface{}`. Itab кэшируется глобально для пары (тип, интерфейс).",
+    "explanation": "## Type assertion и type switch\n\n```go\nvar i interface{} = \"hello\"\n\n// Unsafe — паника если неверный тип\ns := i.(string)\n\n// Safe — comma-ok idiom\ns, ok := i.(string) // ok=true, s=\"hello\"\nn, ok := i.(int)    // ok=false, n=0 — нет паники\n\n// Type switch — как switch, но по типу\nswitch v := i.(type) {\ncase string:\n    fmt.Println(\"string:\", v)\ncase int, float64:\n    fmt.Println(\"number\")\ndefault:\n    fmt.Printf(\"unknown: %T\\n\", v)\n}\n```\n\n**Производительность:**\n- `itab` кэшируется глобально для пары (конкретный тип, интерфейс)\n- Первое создание: поиск в глобальной hash table\n- Последующие: O(1) lookup из кэша\n- Boxing мелких значений (<= pointer size) — данные встроены прямо в interface\n\n**Отличие от Java:**\n```java\n// Java: instanceof + cast\nif (obj instanceof String s) { // Java 16+ pattern matching\n    System.out.println(s.length());\n}\n// Go: comma-ok или type switch — более идиоматично\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Почему тип assertion может быть медленным?",
+        "answer": "Type assertion требует проверки itab — сравнения типов в runtime. При первом использовании пары (конкретный тип, интерфейс) runtime ищет или создаёт itab (hash table lookup). В hot path с частыми assertions разных типов это заметно. Также boxing: помещение большой структуры в `interface{}` создаёт heap allocation. Для performance-critical кода рассмотрите конкретные типы вместо interface{} или generics."
+      },
+      {
+        "question": "Что такое eface vs iface?",
+        "answer": "`eface` (empty interface `any` / `interface{}`) — пара `(*_type, unsafe.Pointer)`: тип и данные. `iface` (непустой интерфейс) — `(*itab, unsafe.Pointer)`, где `itab` содержит тип + таблицу методов. `itab` кешируется, поэтому многократное использование одной пары тип-интерфейс дешевле первого. Это объясняет, почему `interface{}` иногда быстрее именованного интерфейса при первом вызове."
+      }
+    ],
+    "tags": ["interfaces", "type-assertion", "java-diff", "reflection"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Объясни паттерн functional options в Go. Как он решает проблему optional parameters и зачем нужен Java-разработчику?",
+    "referenceAnswer": "Functional options — паттерн для гибкой конфигурации структур без перегруженных конструкторов. Тип `type Option func(*Config)`. Функция-конструктор принимает `...Option` и применяет каждую. Даёт: backward-compatibility (новые опции не ломают API), zero value defaults, readable call-site, easy extensibility. В Java аналог — Builder pattern, но он требует отдельного class и verbose синтаксиса. Functional options идиоматичны для Go и заменяют как Java Builder, так и Java optional parameters (которых в Go нет).",
+    "explanation": "## Functional Options Pattern\n\n```go\ntype Server struct {\n    host    string\n    port    int\n    timeout time.Duration\n    logger  Logger\n}\n\ntype Option func(*Server)\n\nfunc WithPort(p int) Option {\n    return func(s *Server) { s.port = p }\n}\nfunc WithTimeout(d time.Duration) Option {\n    return func(s *Server) { s.timeout = d }\n}\nfunc WithLogger(l Logger) Option {\n    return func(s *Server) { s.logger = l }\n}\n\n// Конструктор с умными defaults\nfunc NewServer(opts ...Option) *Server {\n    s := &Server{\n        host:    \"localhost\",\n        port:    8080,\n        timeout: 30 * time.Second,\n        logger:  noopLogger{},\n    }\n    for _, opt := range opts {\n        opt(s)\n    }\n    return s\n}\n\n// Использование — читаемо и extendable\nsrv := NewServer(\n    WithPort(9090),\n    WithTimeout(5*time.Second),\n    WithLogger(zapLogger),\n)\n```\n\n**Vs Java Builder:**\n```java\n// Java — многословно\nServer srv = Server.builder()\n    .port(9090).timeout(5000).build();\n```\n\n**Преимущества functional options:** backward-compatible расширение API без ломающих изменений; option может быть nil-safe; можно применять паттерн conditional options.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как валидировать опции при их применении?",
+        "answer": "Functional option может возвращать error: `type Option func(*Server) error`. Конструктор итерирует и собирает ошибки: `func NewServer(opts ...Option) (*Server, error)`. Альтернатива: validate в конце конструктора после применения всех опций — проверить инварианты структуры. Или использовать методы-setter с валидацией, а не прямое поле-присваивание."
+      },
+      {
+        "question": "Когда functional options — антипаттерн?",
+        "answer": "Когда опций мало (1-2) и они все обязательны — проще передать явно в конструктор. Когда конфигурация сложная и иерархическая — отдельный Config struct + `config.Validate()` читаемее. Когда нужна сериализация конфигурации (из YAML/env) — struct с тегами удобнее функций. Functional options хороши для library API, но избыточны во внутреннем коде."
+      }
+    ],
+    "tags": ["patterns", "api-design", "java-diff", "functional-options"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что такое `comparable` constraint в generics Go и чем он отличается от `any`?",
+    "referenceAnswer": "`comparable` — типы, поддерживающие == и !=: числа, строки, указатели, массивы comparable-типов, структуры из comparable-полей. Интерфейсы comparable в рантайме, но могут паниковать при сравнении. `any` не поддерживает ==.",
+    "explanation": "## comparable vs any в generics\n\n```go\n// comparable — можно использовать == в generic функции\nfunc Contains[T comparable](s []T, v T) bool {\n    for _, x := range s {\n        if x == v { return true } // OK\n    }\n    return false\n}\n\n// any — нельзя сравнивать\nfunc Bad[T any](a, b T) bool {\n    return a == b // ошибка компиляции!\n}\n```\n\n**Что comparable:**\n- Числа, строки, bool, указатели, channels\n- Arrays: `[3]int` — comparable\n- Структуры: все поля comparable → struct comparable\n- Интерфейсы: comparable, но runtime panic если dynamic type не comparable\n\n**Что НЕ comparable:**\n- Slices, maps, functions\n- Структуры с slice/map полями\n\n**Нюанс с интерфейсами:**\n```go\nfunc Contains[T comparable](s []T, v T) bool { ... }\nContains([]interface{}{1, \"a\"}, 1) // компилируется\nContains([]interface{}{[]int{1}}, []int{1}) // runtime panic!\n```\n\n**Отличие от Java:** Java generics с `<T>` не имеют comparable — используют `Comparable<T>` интерфейс. Go comparable — compile-time constraint с runtime нюансами для interface.",
+    "options": [
+      { "id": "cmp_a1", "text": "`comparable` включает все типы, которые можно передать в `interface{}`", "correct": false },
+      { "id": "cmp_a2", "text": "`comparable` — типы с поддержкой ==; slices, maps, functions не comparable", "correct": true },
+      { "id": "cmp_a3", "text": "`comparable` и `any` идентичны после Go 1.21", "correct": false },
+      { "id": "cmp_a4", "text": "`comparable` работает только для встроенных типов, не для структур", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как реализовать generic Set без runtime panic на interface?",
+        "answer": "Используй `[T comparable]` и убедись что call sites не передают interface-значения с non-comparable динамическим типом. Для полной безопасности — constraint с методом: `type Hashable interface { comparable; Hash() uint64 }`. Или реализуй Set с `map[T]struct{}` — map уже требует comparable ключ, и компилятор не пустит non-comparable. В крайнем случае — `sync.Map` с interface{} ключами и явной проверкой."
+      }
+    ],
+    "tags": ["generics", "comparable", "constraints", "java-diff"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как работает Go Memory Model? Что такое happens-before и почему time.Sleep не создаёт happens-before гарантию?",
+    "referenceAnswer": "Go Memory Model определяет условия при которых чтение в одной горутине гарантированно видит запись из другой. Happens-before (HB) создают: channel send/receive, sync.Mutex unlock/lock, sync.WaitGroup.Wait, sync.Once.Do, горутина go f() HB до начала f. time.Sleep не создаёт HB — goroutine просто ждёт, но нет синхронизации с другими goroutines. Без HB — data race, undefined behavior. В Java: volatile, synchronized, final создают HB; Go более минималистичен — либо синхронизируй явно, либо data race.",
+    "explanation": "## Go Memory Model: happens-before\n\n**Гарантии HB:**\n```go\n// Channel: send HB receive (unbuffered)\nvar a string\nch := make(chan struct{})\ngo func() {\n    a = \"hello\"       // запись\n    ch <- struct{}{}  // send HB receive\n}()\n<-ch\nfmt.Println(a)  // гарантированно \"hello\"\n\n// Mutex: Unlock HB следующий Lock\nvar mu sync.Mutex\nvar x int\ngo func() {\n    mu.Lock(); x = 1; mu.Unlock()\n}()\nmu.Lock(); fmt.Println(x); mu.Unlock() // видит x=1\n```\n\n**Что НЕ создаёт HB:**\n```go\nvar a string\ngo func() { a = \"hello\" }()\ntime.Sleep(time.Second) // надежда, не гарантия\nfmt.Println(a) // undefined behavior! data race\n```\n\n**Race detector:**\n```bash\ngo run -race main.go\ngo test -race ./...\n```\n\n**Отличие от Java:** Java Memory Model детализирует volatile, final fields, synchronized. Go — минималистичен: используй sync/atomic/channels, иначе data race = UB.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как race detector работает внутри?",
+        "answer": "Go race detector использует ThreadSanitizer (TSan). Компилятор инструментирует каждый memory access — вставляет вызовы TSan API. TSan ведёт shadow memory (8 байт метаданных на каждые 8 байт программы) с vector clocks, отслеживающими happens-before. При concurrent доступе без HB — выводит предупреждение со стеками обеих горутин. Overhead: ~2-20x по времени, ~5-10x по памяти."
+      },
+      {
+        "question": "Что означает 'data race = undefined behavior' в Go?",
+        "answer": "Go spec явно говорит: программа с data race имеет undefined behavior для конкурирующих операций. На практике: процессор может переупорядочить writes, компилятор может кешировать значение в регистре, другая горутина читает «старое» значение. Не существует 'benign' data races — даже incrementi int64 без sync может дать неверный результат. Go не гарантирует даже «увидишь 0 или 1» — можешь увидеть garbage."
+      }
+    ],
+    "tags": ["memory-model", "happens-before", "race-detector", "concurrency"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Какой вариант реализации middleware цепочки для net/http является идиоматичным Go-подходом?",
+    "referenceAnswer": "Тип `func(http.Handler) http.Handler` — стандартный Go подход. Middleware принимает Handler, возвращает Handler. Compose через функцию Chain в LIFO-порядке.",
+    "explanation": "## Middleware pattern в Go net/http\n\n```go\n// Идиоматичный Go middleware\ntype Middleware func(http.Handler) http.Handler\n\nfunc LoggingMiddleware(next http.Handler) http.Handler {\n    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n        start := time.Now()\n        next.ServeHTTP(w, r) // вызов следующего handler\n        log.Printf(\"%s %s %v\", r.Method, r.Path, time.Since(start))\n    })\n}\n\n// Chain: применяем в обратном порядке\nfunc Chain(h http.Handler, mw ...Middleware) http.Handler {\n    for i := len(mw) - 1; i >= 0; i-- {\n        h = mw[i](h)\n    }\n    return h\n}\n\n// Использование\nhandler := Chain(mux,\n    AuthMiddleware,\n    LoggingMiddleware,\n    RecoveryMiddleware,\n)\n```\n\n**Отличие от Java Spring:** Spring использует аннотации `@Around`, AOP, `HandlerInterceptor`. Go — явные функции, никакой магии.\n\n**http.HandlerFunc** — type adapter: позволяет использовать обычную функцию как http.Handler без создания struct.",
+    "options": [
+      { "id": "mw_a1", "text": "Встраивать middleware в handler через struct embedding", "correct": false },
+      { "id": "mw_a2", "text": "`func(http.Handler) http.Handler` — принимает и возвращает Handler", "correct": true },
+      { "id": "mw_a3", "text": "Использовать global variable для middleware chain", "correct": false },
+      { "id": "mw_a4", "text": "Реализовать интерфейс Middleware с методом Apply", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как middleware может читать и модифицировать response status code?",
+        "answer": "Стандартный `http.ResponseWriter` не хранит статус код после вызова `WriteHeader`. Нужно обернуть: `type wrappedWriter struct { http.ResponseWriter; statusCode int }` и переопределить `WriteHeader(code int)`. Тогда middleware после `next.ServeHTTP(wrapped, r)` читает `wrapped.statusCode`. Это стандартный паттерн для logging middleware, который записывает `method path status duration`."
+      }
+    ],
+    "tags": ["http", "middleware", "patterns", "java-diff"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Расскажи о типичных антипаттернах Go-кода у разработчиков с Java-background. Как их исправить?",
+    "referenceAnswer": "1. OOP-иерархии через embedding вместо composition поведения. 2. God-интерфейсы из 10+ методов вместо маленьких по use-case. 3. Везде pointer receivers как 'ссылки' в Java — нужны value semantics для маленьких structs. 4. Игнорирование ошибок через _ (аналог catch(Exception e){}). 5. Goroutines без context и cleanup — как Thread без interrupt. 6. Reflection-based DI вместо явного wiring в main. 7. Logger везде через глобальный singleton вместо dependency injection. 8. Конструкторы с длинными параметрами вместо functional options.",
+    "explanation": "## Антипаттерны Go у Java-разработчиков\n\n**1. God interface (Java DAO-стиль):**\n```go\n// ПЛОХО\ntype UserRepository interface {\n    FindByID(id int) (*User, error)\n    FindAll(page, size int) ([]*User, error)\n    Create(u *User) error\n    Update(u *User) error\n    Delete(id int) error\n    Count() (int, error)\n}\n// ХОРОШО — по use case\ntype UserFinder interface { FindByID(id int) (*User, error) }\ntype UserCreator interface { Create(u *User) error }\n```\n\n**2. Goroutine без lifecycle:**\n```go\n// ПЛОХО\nfunc start() { go func() { for { doWork() } }() }\n// ХОРОШО\nfunc start(ctx context.Context) {\n    go func() {\n        for {\n            select {\n            case <-ctx.Done(): return\n            default: doWork()\n            }\n        }\n    }()\n}\n```\n\n**3. Везде указатели:**\n```go\n// ПЛОХО — Java-привычка\nfunc format(u *User) string { return u.Name }\n// ХОРОШО — value если не мутируем\nfunc format(u User) string { return u.Name }\n```\n\n**Правило:** пиши Go по-гошному, не переносу Java-паттерны механически.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как организовать code review для Go в Java-команде?",
+        "answer": "Настроить golangci-lint с правилами: `revive` (Go idioms), `staticcheck`, `errcheck` (игнорирование ошибок), `godot`, `gocognit` (сложность). Завести STYLE.md с примерами Go vs Java паттернов. Проводить pairing sessions на первых PR. Использовать `go vet` в CI — ловит копирование mutex, shadowing. Referencing Effective Go и Go Code Review Comments (официальный гайд) в PR feedback."
+      },
+      {
+        "question": "Когда embedding в Go — антипаттерн?",
+        "answer": "Embedding антипаттерн: когда цель — переиспользование реализации, а не продвижение интерфейса (это аналог наследования ради кода, не полиморфизма). Если embedded type меняет свой API — это ломает внешний тип. При embed интерфейса в struct без реализации всех методов — runtime panic при вызове. Лучшая альтернатива: явное поле + делегирование через методы. Так зависимости явны, нет утечки internal API наружу."
+      }
+    ],
+    "tags": ["antipatterns", "java-diff", "code-quality", "architecture"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что верно про strings и runes в Go? Почему `len(\"привет\") == 12`, а не 6?",
+    "referenceAnswer": "Строка в Go — последовательность байт (не символов). UTF-8 кириллический символ занимает 2 байта. len() возвращает байты. Для символов нужно []rune или range по строке.",
+    "explanation": "## Strings, bytes и runes в Go\n\n```go\ns := \"привет\"\nfmt.Println(len(s))          // 12 — байт (каждый кириллический = 2 байта)\nfmt.Println(len([]rune(s)))  // 6  — символов (unicode code points)\n\n// range по строке итерирует по runes (decode UTF-8)\nfor i, r := range s {\n    fmt.Printf(\"%d: %c\\n\", i, r) // i — байтовый индекс!\n}\n// 0:п  2:р  4:и  6:в  8:е  10:т\n\n// Индексирование — байты!\ns[0] // 208 (первый байт 'п' в UTF-8)\n\n// Срез по байтам может разрезать символ!\ns[0:1] // невалидный UTF-8!\n```\n\n**Rune = int32 = Unicode code point:**\n```go\nr := 'п'  // rune, тип int32, значение 1087\nstring(r) // \"п\"\n```\n\n**strings.Builder для конкатенации:**\n```go\nvar sb strings.Builder\nsb.Grow(100)\nfor _, s := range parts {\n    sb.WriteString(s)\n}\nresult := sb.String()\n```\n\n**Отличие от Java:** Java `String.length()` — количество UTF-16 code units (2 байта). Emoji занимает 2 chars в Java (surrogate pair). В Go emoji — одна rune (4 байта UTF-8).",
+    "options": [
+      { "id": "str_a1", "text": "`len()` считает Unicode символы, кириллица занимает 2 символа", "correct": false },
+      { "id": "str_a2", "text": "`len()` считает байты; каждый кириллический символ в UTF-8 занимает 2 байта", "correct": true },
+      { "id": "str_a3", "text": "Это баг Go, строки должны хранить символы", "correct": false },
+      { "id": "str_a4", "text": "`len()` считает runes для строк с non-ASCII символами", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как правильно реверсировать строку с Unicode-символами в Go?",
+        "answer": "Реверсировать строку нельзя по байтам — разрежет multi-byte символы. Правильно: конвертировать в `[]rune`, реверсировать slice рун, конвертировать обратно в string: `runes := []rune(s); for i, j := 0, len(runes)-1; i < j; i, j = i+1, j-1 { runes[i], runes[j] = runes[j], runes[i] }; return string(runes)`. Для строк с combining characters (emoji модификаторы) нужно использовать `unicode/utf8` или `golang.org/x/text/unicode/norm`."
+      }
+    ],
+    "tags": ["strings", "unicode", "runes", "java-diff"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Опиши паттерн transactional outbox в Go-сервисе. Зачем он нужен и как реализовать надёжную доставку событий в Kafka?",
+    "referenceAnswer": "Outbox решает проблему: запись в БД + отправка в Kafka не атомарны. Без outbox: транзакция БД прошла, Kafka упала — событие потеряно. Решение: в той же DB-транзакции сохранять событие в outbox-таблицу. Отдельный relay-процесс читает pending события и публикует в Kafka, помечая как sent. Гарантия at-least-once delivery. Идемпотентность на стороне consumer. В Go: `InTransaction(ctx, func(tx *sql.Tx) error)`, outboxRepo.Insert в той же транзакции, отдельный горутина-relay с polling или CDC (Debezium).",
+    "explanation": "## Transactional Outbox в Go\n\n**Проблема dual-write:**\n```go\n// ПЛОХО — не атомарно\nfunc createOrder(ctx context.Context, req Request) error {\n    if err := db.SaveOrder(ctx, req); err != nil { return err }\n    // Kafka упала → заказ в БД, событие потеряно!\n    return kafka.Publish(ctx, OrderCreatedEvent{...})\n}\n```\n\n**Outbox решение:**\n```go\nfunc createOrder(ctx context.Context, req Request) error {\n    return db.InTransaction(ctx, func(tx *sql.Tx) error {\n        order, err := orderRepo.Create(ctx, tx, req)\n        if err != nil { return err }\n        // Атомарно с заказом!\n        return outboxRepo.Insert(ctx, tx, OutboxEvent{\n            Type:    \"order.created\",\n            Payload: mustMarshal(order),\n        })\n    })\n}\n\n// Relay — отдельная горутина\nfunc (r *Relay) Run(ctx context.Context) {\n    ticker := time.NewTicker(100 * time.Millisecond)\n    defer ticker.Stop()\n    for {\n        select {\n        case <-ctx.Done(): return\n        case <-ticker.C:\n            r.publishPending(ctx)\n        }\n    }\n}\n```\n\n**Гарантии:** at-least-once (может дублировать при рестарте) → consumer должен быть идемпотентным (проверять event_id).\n\n**Альтернатива:** CDC (Change Data Capture) через Debezium — читает WAL PostgreSQL и публикует изменения.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как обеспечить идемпотентность consumer в Go?",
+        "answer": "Сохранять event_id (UUID из outbox) в таблицу processed_events в той же транзакции с обработкой. При повторной доставке: `INSERT INTO processed_events (event_id) ON CONFLICT DO NOTHING RETURNING event_id` — если вернул 0 строк, событие уже обработано. Или использовать Redis SET NX с TTL для быстрой проверки. Ключ идемпотентности должен быть детерминированным и уникальным для конкретного события."
+      },
+      {
+        "question": "Choreography vs Orchestration Saga — когда что использовать?",
+        "answer": "Choreography: сервисы реагируют на события друг друга (event-driven). Плюс: децентрализован, сервисы независимы. Минус: сложно трейсить saga целиком, нет центральной точки состояния. Orchestration: центральный saga-оркестратор вызывает сервисы и управляет компенсациями. Плюс: централизованная логика, явный state machine, легче дебажить. Минус: единая точка отказа, tight coupling оркестратора с сервисами. Orchestration предпочтительна при сложных компенсациях и когда нужна видимость всего процесса."
+      }
+    ],
+    "tags": ["architecture", "kafka", "distributed-systems", "reliability"]
+  }
+]

@@ -1,0 +1,205 @@
+[
+  {
+    "directionSlug": "trends",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Что такое FinOps и как архитектурные решения влияют на cloud-затраты? Приведите конкретные примеры trade-offs.",
+    "referenceAnswer": "FinOps — дисциплина объединения финансового и инженерного управления cloud-расходами. На Architect-уровне ожидают понимания: serverless vs containers (стоимость idle vs cold start), spot instances для stateless batch, right-sizing (выбор инстансов по реальному профилю нагрузки), egress-трафик как скрытая статья затрат, Reserved Instances vs Savings Plans для предсказуемой нагрузки, ARM (Graviton 4) даёт до 40% price/performance преимущества над x86.",
+    "explanation": "## FinOps для Architect-уровня 2025–2026\n\n### Почему это red flag на собесе\n\nОтсутствие ответа на «как вы оптимизируете cloud spend» для Architect-уровня — сигнал, что кандидат мыслит только технически, без бизнес-контекста.\n\n### Ключевые trade-offs\n\n```\nArchitecture Decision          Cost Implication\n─────────────────────────────────────────────\nServerless (Lambda)     →  Pay-per-request; 0 cost при idle\n                           НО: cold start latency + per-ms billing\nContainers (ECS/K8s)   →  Платишь за reserved compute 24/7\n                           НО: предсказуемость, нет cold start\n\nOn-demand instances    →  Дорого, гибко\nSpot instances         →  70–90% дешевле, могут прерваться\nReserved (1-3 года)    →  30–72% дешевле on-demand\nSavings Plans          →  Гибче Reserved, экономия 20–66%\n```\n\n### Egress трафик — скрытая статья\n\n```\nAWS: $0.09/GB egress из региона\nДля сервиса с 10TB/мес = $900/мес только на трафик\n\nОптимизации:\n- CDN (CloudFront) кэширует статику — снижает origin запросы\n- Данные между сервисами в одном AZ — бесплатно\n- Compressed responses — меньше байт = меньше стоимость\n```\n\n### ARM (Graviton 4)\n\n```bash\n# AWS Graviton 4 (c8g/m8g/r8g инстансы, 2025)\n# До 40% лучше price/performance vs Intel/AMD x86\n# Java, Go, Python — все поддерживают ARM нативно\n# Миграция: обычно только замена ami + тип инстанса\n```\n\n### Observability как статья затрат\n\nDatadog: $3–5 per host/month + per log byte + per span\nGrafana Cloud self-hosted: только storage cost\n\n**Оптимизации:**\n- Sampling traces: 5% head-based, 100% errors\n- Log retention: hot 7 дней (Loki), cold 90 дней (S3)\n- Metrics cardinality: высокая cardinality = дорого\n\n### Tagging policy\n\n```\nОбязательные теги для cost allocation:\n  Environment: prod/staging/dev\n  Team: backend/frontend/data\n  Service: order-service/payment-service\n  CostCenter: engineering-backend\n```\nБез тегов нельзя понять, кто тратит деньги.",
+    "options": [],
+    "tags": ["finops", "cloud", "architect", "cost-optimization", "aws"],
+    "followUps": [
+      {
+        "question": "Когда стоит выбрать Spot Instances, а когда нет?",
+        "answer": "Spot подходят для stateless задач с возможностью прерывания: batch-обработка (ETL, ML-тренировка), CI/CD воркеры, stateless микросервисы с graceful shutdown. Не подходят для: stateful сервисов (без внешнего хранилища состояния), сервисов с SLA < 1 минуты на деградацию, primary database nodes. Стратегия: смешанный fleet — 70% Spot + 30% On-demand обеспечивает экономию при допустимом риске."
+      },
+      {
+        "question": "Как right-sizing помогает снизить затраты?",
+        "answer": "Right-sizing — выбор типа и размера инстанса на основе реального профиля нагрузки, а не «с запасом». AWS Compute Optimizer и Cost Explorer анализируют CloudWatch метрики и рекомендуют инстансы. Типичный результат: сервис на m5.2xlarge (8 vCPU, 32GB RAM) с реальным использованием CPU 15% и RAM 6GB мигрирует на m5.large — экономия 75% стоимости инстанса."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Что такое RAG (Retrieval-Augmented Generation) и как спроектировать его на бэкенде? Опишите архитектурные компоненты.",
+    "referenceAnswer": "RAG — паттерн, при котором LLM дополняется релевантным контекстом из базы знаний перед генерацией ответа. Компоненты: источники данных → chunking → embedding → vector store (pgvector, Pinecone). При запросе: query embedding → ANN search → re-ranking → prompt assembly → LLM API → ответ. Ключевые trade-offs: размер chunk (64–512 токенов), embedding-модель (OpenAI vs локальная), стратегия re-ranking (cross-encoder медленнее но точнее).",
+    "explanation": "## RAG-архитектура для backend-разработчика\n\nRAG вопросы появились в Architect-раундах с 2025 года как ответ на рост AI-интеграций.\n\n### Общая схема\n\n```\nIngestion Pipeline:\n  Documents → Chunking → Embedding Model → Vector Store\n                                            (pgvector / Pinecone)\n\nQuery Pipeline:\n  User Query\n      ↓\n  Embedding Model\n      ↓\n  Vector Store (ANN search, top-K chunks)\n      ↓\n  Re-ranker (опционально)\n      ↓\n  Prompt Assembly: [System prompt] + [Context chunks] + [Query]\n      ↓\n  LLM API (GPT-4o / Claude 3.5 / Gemini Pro)\n      ↓\n  Response\n```\n\n### Chunking стратегии\n\n```python\n# Fixed-size chunking (простота, но режет контекст)\nchunk_size = 512  # токенов\noverlap = 50      # токенов перекрытия между чанками\n\n# Semantic chunking (лучше качество, сложнее)\n# Разбивать по параграфам/главам/предложениям, не по токенам\n```\n\n### pgvector vs Pinecone\n\n| Параметр | pgvector | Pinecone |\n|---|---|---|\n| Тип | PostgreSQL расширение | Managed vector DB |\n| Стоимость | Стоимость PostgreSQL | $0.096/h pod |\n| Scale | До ~1M векторов хорошо | Сотни миллионов |\n| Операции | SQL + vector ops | Только vector ops |\n| Hybrid search | SQL + vector в одном запросе | Отдельно |\n\n### Rate limiting для LLM API\n\n```java\n// Token bucket: 1M tokens/min лимит OpenAI\nRateLimiter tokenBucket = RateLimiter.create(16000); // tokens/sec\n// Или через Redis для distributed rate limiting\n```\n\n### LLM-as-Judge: оценка качества\n\n```\nMetric          | Как измерять\n────────────────|──────────────────────────────\nFaithfulness    | LLM: «ответ основан на context?»\nRelevance       | LLM: «ответ отвечает на вопрос?»\nContext recall  | LLM: «context покрывает вопрос?»\n```\nRAGAS — open-source фреймворк для автоматической оценки RAG.",
+    "options": [],
+    "tags": ["rag", "llm", "ai-integration", "architect", "vector-db"],
+    "followUps": [
+      {
+        "question": "Что такое re-ranking и зачем нужен?",
+        "answer": "ANN (Approximate Nearest Neighbor) поиск возвращает top-K чанков по косинусному сходству эмбеддингов — быстро, но не всегда точно по смыслу. Re-ranker (cross-encoder модель) берёт пары (query, chunk) и вычисляет точный score релевантности — медленнее, но точнее. Типичный pipeline: ANN возвращает top-50, re-ranker отбирает top-5 для prompt. Это улучшает accuracy при умеренном росте latency."
+      },
+      {
+        "question": "Как организовать rate limiting для LLM API при высокой нагрузке?",
+        "answer": "LLM API лимитируют по токенам в минуту (TPM) и запросам в минуту (RPM). Решения: Redis-based token bucket считает токены per-tenant, очередь запросов (Kafka/SQS) буферизует spike нагрузки, circuit breaker (Resilience4j) предотвращает cascade при 429. Для cost control: ограничение max_tokens в ответе, кэширование идентичных промптов (semantic cache), prompt compression для уменьшения input tokens."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой подход к Saga Pattern предпочтителен для сложной бизнес-логики с многочисленными участниками?",
+    "referenceAnswer": "Orchestration Saga: центральный Saga Orchestrator знает весь flow, вызывает участников и обрабатывает компенсации. Предпочтительнее при сложной логике, так как flow виден в одном месте, проще дебажить и тестировать. Choreography — децентрализованная реакция на события — проще для 2-3 участников, но теряет читаемость при росте числа сервисов.",
+    "explanation": "## Saga Pattern: Orchestration vs Choreography\n\nSaga решает проблему распределённых транзакций без 2PC (Two-Phase Commit). Состоит из последовательности локальных транзакций с компенсирующими действиями при сбое.\n\n### Choreography Saga (децентрализованная)\n\n```\nOrderService  →  [OrderCreated event]\n                      ↓\n             PaymentService  →  [PaymentProcessed]\n                                      ↓\n                          InventoryService  →  [ItemReserved]\n                                                     ↓\n                                         ShippingService\n\nПри сбое PaymentService:\n  PublishEvent(PaymentFailed) → OrderService слушает и отменяет заказ\n```\n\n**Когда выбирать Choreography:**\n- 2–3 участника\n- Простая линейная цепочка\n- Команда хорошо знает event-driven паттерны\n\n### Orchestration Saga (централизованная)\n\n```java\n@SagaOrchestrationStart  // Axon Framework\npublic void handle(PlaceOrderCommand cmd) {\n    // Step 1\n    commandGateway.send(new ProcessPaymentCommand(cmd.getOrderId()));\n}\n\n@SagaEventHandler\npublic void on(PaymentProcessedEvent event) {\n    // Step 2\n    commandGateway.send(new ReserveInventoryCommand(...));\n}\n\n@SagaEventHandler\npublic void on(PaymentFailedEvent event) {\n    // Компенсация\n    commandGateway.send(new CancelOrderCommand(...));\n}\n```\n\n**Преимущества Orchestration:**\n- Весь flow виден в одном месте\n- Проще дебажить: логи оркестратора = история саги\n- Компенсации явно описаны в коде\n- Легче тестировать (unit test оркестратора)\n\n**Недостатки:** оркестратор — потенциальная точка отказа и coupling.\n\n### Инструменты\n\n- **Axon Framework**: Java, встроенная поддержка Saga + Event Sourcing\n- **Temporal**: универсальный workflow engine (Go, Java, Python)\n- **Camunda**: BPMN-based orchestration",
+    "options": [
+      {
+        "id": "saga_a",
+        "text": "Choreography — всегда лучше, не создаёт единой точки отказа",
+        "correct": false
+      },
+      {
+        "id": "saga_b",
+        "text": "Orchestration — при сложной логике flow виден в одном месте, проще дебажить",
+        "correct": true
+      },
+      {
+        "id": "saga_c",
+        "text": "2PC — надёжнее Saga для распределённых транзакций",
+        "correct": false
+      },
+      {
+        "id": "saga_d",
+        "text": "Только Temporal, другие подходы устарели",
+        "correct": false
+      }
+    ],
+    "tags": ["saga", "microservices", "distributed-transactions", "architect"],
+    "followUps": [
+      {
+        "question": "Как реализовать компенсирующую транзакцию в Saga?",
+        "answer": "Каждый шаг Saga должен иметь компенсирующую операцию, которая «отменяет» эффект шага семантически (не всегда физически). Например, для PaymentService: шаг = charge(orderId), компенсация = refund(orderId). Компенсации должны быть идемпотентными — оркестратор может вызвать их повторно при сбое. Важно: компенсации выполняются в обратном порядке от точки сбоя."
+      },
+      {
+        "question": "Когда Saga — overkill и лучше монолит с локальной транзакцией?",
+        "answer": "Saga добавляет значительную сложность: eventual consistency, компенсирующие транзакции, idempotency, мониторинг состояния саги. Если бизнес-сущности тесно связаны и часто меняются вместе — лучше оставить их в одном сервисе с единой ACID-транзакцией. Вопрос «когда НЕ дробить на микросервисы» активно спрашивают на Architect-раундах 2025–2026: маятник качнулся к modular monolith."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Три столпа observability — logs, metrics, traces. В каком порядке они помогают при инциденте?",
+    "referenceAnswer": "Типичный порядок: metrics сигнализируют о проблеме (алерт на p99 latency), traces помогают локализовать медленный или ошибочный span в цепочке вызовов, logs дают детали ошибки в конкретном сервисе. Это RED-метод (Rate, Errors, Duration) + distributed tracing + structured logs с trace_id для корреляции.",
+    "explanation": "## Три столпа observability: как работают вместе\n\n### Metrics: сигнализация\n\n```yaml\n# Prometheus alerting rule\n- alert: HighP99Latency\n  expr: histogram_quantile(0.99, rate(http_duration_seconds_bucket[5m])) > 0.5\n  for: 2m\n  labels:\n    severity: warning\n  annotations:\n    summary: \"p99 latency > 500ms для {{ $labels.service }}\"\n```\n\nMETRICS отвечают на **«что сломалось?»** — RED метод:\n- **R**ate: запросов в секунду\n- **E**rrors: % ошибок\n- **D**uration: latency (p50, p95, p99)\n\n### Traces: локализация\n\n```\nTrace: order-request abc123 (total: 850ms)\n  ├── api-gateway          5ms\n  ├── order-service       20ms\n  │   ├── auth-check       3ms\n  │   └── db-query        15ms\n  ├── payment-service    800ms  ← ПРОБЛЕМА!\n  │   └── external-api   795ms  ← внешний сервис медленный\n  └── notification        8ms\n```\n\nTRACES отвечают на **«где именно?»** — локализуют медленный span.\n\n### Logs: детали\n\n```json\n{\n  \"timestamp\": \"2026-06-15T14:23:01Z\",\n  \"level\": \"ERROR\",\n  \"service\": \"payment-service\",\n  \"trace_id\": \"abc123def456\",\n  \"span_id\": \"789xyz\",\n  \"message\": \"External payment API timeout after 800ms\",\n  \"error\": \"java.net.SocketTimeoutException: connect timed out\",\n  \"payment_provider\": \"stripe\",\n  \"order_id\": \"ord-9876\"\n}\n```\n\nLOGS отвечают на **«почему?»** — конкретная причина.\n\n### Корреляция через trace_id\n\nGrafana Explore позволяет:\n1. Увидеть spike на дашборде (Metrics)\n2. Кликнуть на span в трейсе (Traces → Tempo)\n3. Открыть logs для этого trace_id (Logs → Loki)\n\nВсё через единый trace_id, propagated через заголовки (`traceparent` W3C стандарт).",
+    "options": [
+      {
+        "id": "obs_a",
+        "text": "Logs → Metrics → Traces (начинаем с логов)",
+        "correct": false
+      },
+      {
+        "id": "obs_b",
+        "text": "Metrics (алерт) → Traces (локализация) → Logs (детали причины)",
+        "correct": true
+      },
+      {
+        "id": "obs_c",
+        "text": "Traces → Logs → Metrics (начинаем с трейсов)",
+        "correct": false
+      },
+      {
+        "id": "obs_d",
+        "text": "Все три одновременно, порядок не важен",
+        "correct": false
+      }
+    ],
+    "tags": ["observability", "opentelemetry", "prometheus", "tracing", "senior"],
+    "followUps": [
+      {
+        "question": "Что такое head-based vs tail-based sampling в distributed tracing?",
+        "answer": "Head-based sampling принимает решение о записи трейса на входе запроса (например, случайные 5%) — просто и дёшево, но теряем редкие медленные/ошибочные трейсы. Tail-based sampling буферизует весь трейс до завершения и записывает по правилам: всегда сохранять ошибки, всегда сохранять p99 outliers, случайно 1% остальных. Требует stateful OTel Collector, но качество выборки несравнимо выше."
+      },
+      {
+        "question": "Как передать trace context через Kafka?",
+        "answer": "При публикации сообщения инжектируйте W3C traceparent в Kafka headers: W3CTraceContextPropagator.inject(context, headers, setter). При потреблении — извлекайте и создавайте дочерний span: Context ctx = propagator.extract(Context.current(), headers, getter). Span должен быть типа CONSUMER с link на producer span. Это связывает трейс через асинхронную границу и даёт полную картину в Tempo/Jaeger."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Когда стоит выбрать Modular Monolith вместо Microservices? Как это спрашивают на Architect-собесах в 2025-2026?",
+    "referenceAnswer": "Маятник качнулся обратно: интервьюеры ждут, что Architect понимает, когда микросервисы — overkill. Modular Monolith предпочтительнее при: небольшой команде (< 5–10 разработчиков), нечётких границах доменов, высокой связности данных, отсутствии разных SLA для компонентов. Микросервисы оправданы при: независимом масштабировании компонентов, разных технологических стеках, большой организации (Conway's Law), разных lifecycle'ах деплоя.",
+    "explanation": "## Modular Monolith vs Microservices: тренд 2025–2026\n\nПосле многолетнего «всё дроби на сервисы» индустрия переосмыслила подход. Stack Overflow, Shopify, Amazon (Prime Video) публично рассказали о возврате к монолитам.\n\n### Проблемы, которые решают Microservices\n\n```\n✓ Independent scalability (только payment под нагрузкой → scale только его)\n✓ Independent deployability (разные команды, разный ритм релизов)\n✓ Technology heterogeneity (Java для ML, Go для high-throughput)\n✓ Fault isolation (падение recommendations не роняет checkout)\n✓ Conway's Law alignment (структура кода = структура команд)\n```\n\n### Когда Microservices — overkill\n\n```\n✗ Команда 3–5 человек: overhead > выигрыш\n✗ Домены не устоялись: частое изменение границ = дорого\n✗ Нет DevOps культуры: K8s + service mesh + distributed tracing сложны\n✗ ACID-транзакции между сущностями: Saga добавляет огромную сложность\n✗ Нет разных SLA: зачем платить за distributed overhead?\n```\n\n### Modular Monolith: золотая середина\n\n```java\n// Структура: модули с явными границами, но в одном процессе\ncom.example.orders/\n  api/         ← публичный API модуля\n  internal/    ← недоступно снаружи модуля\n  domain/\n  repository/\n\ncom.example.payments/\n  api/         ← только через этот пакет!\n  internal/\n```\n\nJava Platform Module System (JPMS) или просто package-private архитектурно enforced через ArchUnit:\n```java\n@AnalyzeClasses(packages = \"com.example\")\npublic class ArchitectureTest {\n    @ArchTest\n    ArchRule noInternalAccess = noClasses()\n        .that().resideInAPackage(\"..payments.internal..\")\n        .should().beAccessedByClassesThat()\n        .resideOutsideOfPackage(\"..payments..\");\n}\n```\n\n### Путь эволюции\n\n```\nModular Monolith → (при необходимости) → Microservices\n\nВыделяйте сервис когда:\n- Чёткая граница домена\n- Разные SLA или команды\n- Независимое масштабирование реально нужно\n```\n\nAmazon Prime Video: вернули с Lambda+микросервисы → монолит, снизили cost на 90%.",
+    "options": [],
+    "tags": ["microservices", "modular-monolith", "system-design", "architect", "trends"],
+    "followUps": [
+      {
+        "question": "Как Law of Conway связана с выбором архитектуры?",
+        "answer": "Conway's Law: «Организации проектируют системы, которые копируют их коммуникационные структуры». Если одна команда отвечает за весь продукт — монолит или модульный монолит естественен. Если три команды (Payments, Orders, Shipping) — микросервисы соответствуют структуре. Обратный Conway манёвр: сначала реорганизуйте команды, потом дробите архитектуру. Дробить без реорганизации = создаёте распределённый монолит."
+      },
+      {
+        "question": "Что такое распределённый монолит и почему это хуже обоих подходов?",
+        "answer": "Distributed monolith — система разделена на сервисы, но они тесно связаны: синхронные вызовы по всей цепочке, общая БД, деплой требует координации. Это worst of both worlds: сложность микросервисов (сеть, latency, partial failure) без их преимуществ (независимый деплой, масштабирование). Признаки: невозможно задеплоить сервис A без сервиса B, сервисы напрямую читают таблицы друг друга."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как Go Generics (Go 1.18–1.25) изменили идиоматический код и когда их использовать, а когда нет?",
+    "referenceAnswer": "Generics позволили создавать типобезопасные контейнеры и утилитарные функции без interface{}/reflect. Используйте при: реально переиспользуемых алгоритмах (Map, Filter, Set, стек/очередь), библиотечном коде для нескольких типов. Не используйте когда: функция нужна только для одного типа, читаемость падает, задача решается интерфейсом. Go 1.25 удалил концепцию Core Types, упростив правила для type constraints с методами.",
+    "explanation": "## Go Generics: практическое применение 2025–2026\n\n### Базовый синтаксис\n\n```go\n// Type constraint через interface\ntype Ordered interface {\n    int | int32 | int64 | float32 | float64 | string\n}\n\nfunc Min[T Ordered](a, b T) T {\n    if a < b {\n        return a\n    }\n    return b\n}\n\n// Использование\nmin := Min(3, 5)        // T = int, инференс\nmin := Min(3.14, 2.71)  // T = float64\n```\n\n### Практические use cases\n\n```go\n// Generic Map (функциональный стиль)\nfunc Map[T, U any](slice []T, f func(T) U) []U {\n    result := make([]U, len(slice))\n    for i, v := range slice {\n        result[i] = f(v)\n    }\n    return result\n}\n\n// Generic Set\ntype Set[T comparable] struct {\n    items map[T]struct{}\n}\n\nfunc (s *Set[T]) Add(item T) {\n    s.items[item] = struct{}{}\n}\n\nfunc (s *Set[T]) Contains(item T) bool {\n    _, ok := s.items[item]\n    return ok\n}\n\n// Использование\nstringSet := &Set[string]{items: make(map[string]struct{})}\nstringSet.Add(\"hello\")\n```\n\n### Когда НЕ использовать generics\n\n```go\n// Плохо: generic без реального переиспользования\nfunc ProcessUser[T User](u T) error {\n    return u.Save() // работает только с User — зачем generic?\n}\n\n// Хорошо: простой конкретный тип\nfunc ProcessUser(u User) error {\n    return u.Save()\n}\n\n// Плохо: interface решает задачу лучше\nfunc PrintAny[T any](v T) {\n    fmt.Println(v) // fmt.Println и так принимает any!\n}\n```\n\n### Go 1.25: удаление Core Types\n\nДо 1.25 type constraint с методами работал только если все типы в union имели «core type» (единый underlying type). Это ограничивало создание constraints с методами для разных типов. Go 1.25 упростил и расширил эти правила, сделав generics более предсказуемыми.\n\n### Сравнение с Java Generics\n\n| | Go | Java |\n|---|---|---|\n| Type erasure | НЕТ (монорфизация) | ДА (стираются в Object) |\n| Variance | Нет covariance/contravariance | extends/super wildcards |\n| Reflection | Работает с конкретными типами | Стёртые типы видны как Object |",
+    "options": [],
+    "tags": ["go", "generics", "go125", "type-system"],
+    "followUps": [
+      {
+        "question": "Чем отличается подход generics в Go от Java?",
+        "answer": "Go использует монорфизацию: компилятор генерирует отдельную версию функции для каждого конкретного типа — нет runtime overhead, но больше бинарник. Java использует type erasure: generic-параметры стираются до Object в runtime, что позволяет иметь один байт-код, но теряются типы при рефлексии и нельзя создать new T(). Также в Go нет variance (wildcards), что делает generics проще, но менее гибкими."
+      },
+      {
+        "question": "Как comparable constraint помогает в generic коде?",
+        "answer": "comparable — встроенный constraint в Go, обозначающий типы, которые можно сравнивать через == и !=. Нужен для создания generic map-ключей и Set. В отличие от Ordered (числа и строки), comparable включает struct типы, которые поддерживают ==. Нельзя использовать comparable для < > операций — для этого нужен Ordered или кастомный constraint."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Как проводится AI-assisted coding раунд (Meta/Canva формат 2025–2026) и что именно оценивают?",
+    "referenceAnswer": "Кандидат решает задачу с доступом к AI (Claude, GPT, Copilot по выбору). Оценивают: декомпозицию задачи и качество промптов, способность ревьюить и исправлять AI-код, добавление тестов и проверку edge cases, объяснение reasoning. Не оценивают скорость написания синтаксиса — его пишет AI. Красный флаг: слепое принятие AI-предложений без критики.",
+    "explanation": "## AI-Assisted Coding Round: новый формат 2025–2026\n\n### Кто ввёл\n\n- **Meta** (октябрь 2025): один раунд заменён на AI-enabled coding\n- **Canva** (июнь 2025): ожидают Copilot/Cursor/Claude\n- **Google**: тестирует формат\n- **HackerRank**: AI copilot + транскрипт использования\n\n### Что оценивают\n\n```\n┌─────────────────────────────────────┬──────────────────────────────────┐\n│ Критерий                            │ Что смотрят                      │\n├─────────────────────────────────────┼──────────────────────────────────┤\n│ Problem decomposition               │ Как формулируете задачу для AI?  │\n│ Prompt quality                      │ Точность, контекст, ограничения  │\n│ Code review                         │ Находите ли баги в AI-коде?      │\n│ Verification                        │ Тесты, edge cases, assertions    │\n│ Communication                       │ Объясняете reasoning вслух       │\n└─────────────────────────────────────┴──────────────────────────────────┘\n```\n\n### Пример хорошего поведения\n\n```\n1. «Задача: implement rate limiter. Сначала уточню требования:\n   distributed или single-node? Token bucket или sliding window?\"\n\n2. Промпт: «Implement token bucket rate limiter in Java.\n   Thread-safe, uses Redis для distributed state,\n   allows burst of 10 requests, refill rate 100 req/min\"\n\n3. (Получает код) «Вижу проблему: race condition при\n   check-and-decrement без Lua script. Попрошу исправить...\"\n\n4. «Добавлю тесты: normal flow, burst, concurrent requests,\n   Redis unavailability (fallback behavior)\"\n\n5. «Объясняю почему выбрал Lua script в Redis: атомарность\n   check-and-decrement без distributed lock overhead\"\n```\n\n### Красные флаги\n\n- Принимать AI-код без проверки\n- Не видеть очевидных ошибок в AI-предложении\n- Не добавлять тесты\n- Не объяснять свои решения\n\n### Как готовиться\n\nРешайте задачи с Claude/Copilot вслух: формулируйте промпт → критикуйте результат → исправляйте → тестируйте → объясняйте интервьюеру каждый шаг.",
+    "options": [
+      {
+        "id": "ai_a",
+        "text": "Оценивают скорость: кто быстрее сгенерирует рабочий код с AI",
+        "correct": false
+      },
+      {
+        "id": "ai_b",
+        "text": "Оценивают декомпозицию, ревью AI-кода, тестирование и объяснение reasoning",
+        "correct": true
+      },
+      {
+        "id": "ai_c",
+        "text": "AI запрещён — формат проверяет честность кандидата",
+        "correct": false
+      },
+      {
+        "id": "ai_d",
+        "text": "Оценивают только качество промптов, код не проверяют",
+        "correct": false
+      }
+    ],
+    "tags": ["ai-interview", "interview-format", "trends", "coding-round"],
+    "followUps": [
+      {
+        "question": "Почему System Design устойчив к AI-assisted читингу?",
+        "answer": "System Design требует интерактивного принятия решений: интервьюер меняет требования, задаёт уточняющие вопросы, просит обосновать выбор в конкретном контексте. AI может дать шаблонный ответ, но не может заменить живую дискуссию о trade-offs. Именно поэтому все крупные компании усилили System Design раунды параллельно с введением AI-assisted coding."
+      },
+      {
+        "question": "Как HackerRank учитывает использование AI в оценке?",
+        "answer": "HackerRank с 2025 года добавил AI copilot в интерфейс платформы и записывает транскрипт: какие промпты отправлялись, какой код был предложен, какие части кандидат изменил. Интервьюер видит не только финальное решение, но и process: как кандидат взаимодействовал с AI. Это перемещает оценку с результата на процесс мышления."
+      }
+    ]
+  }
+]

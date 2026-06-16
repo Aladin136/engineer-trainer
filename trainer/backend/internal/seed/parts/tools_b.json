@@ -1,0 +1,392 @@
+[
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни архитектуру Kafka KRaft (без ZooKeeper). Что изменилось и почему это важно для production?",
+    "referenceAnswer": "KRaft (Kafka Raft) заменяет ZooKeeper встроенным консенсусом на базе Raft. Метаданные кластера хранятся в специальном metadata log (топик @metadata). Выделенные Controller nodes (quorum 3-5) управляют кластером. Преимущества: поддержка миллионов партиций (было ~200K из-за ZK), быстрее failover (секунды вместо минут), один компонент вместо двух. Kafka 4.0: ZooKeeper удалён полностью.",
+    "explanation": "## Kafka KRaft: архитектура без ZooKeeper\n\n### Проблемы с ZooKeeper\n\n- Дополнительный компонент: отдельные ноды, мониторинг, резервное копирование\n- Ограничение ~200K партиций из-за нагрузки на ZK\n- Задержка propagation метаданных через ZK-watch\n- Два разных продукта для мониторинга и операций\n\n### KRaft архитектура\n\n```\nController Quorum (3 ноды):\n  Controller-1 (Active)  ← единственный лидер\n  Controller-2 (Voter)\n  Controller-3 (Voter)\n\nBroker nodes:\n  Broker-1, Broker-2, Broker-3\n  (получают метаданные через replicated log)\n\n# @metadata топик = все метаданные кластера\n# (партиции, ISR, ACL, конфигурации)\n```\n\n```properties\n# kraft/server.properties — Combined Mode (broker + controller)\nprocess.roles=broker,controller\nnode.id=1\ncontroller.quorum.voters=1@host1:9093,2@host2:9093,3@host3:9093\nlisteners=PLAINTEXT://:9092,CONTROLLER://:9093\nlog.dirs=/var/kafka/data\n\n# Инициализация кластера\nkafka-storage.sh format -t <uuid> -c /etc/kafka/kraft/server.properties\n```\n\n### Производительные преимущества\n\n- Failover: секунды вместо 30-60 секунд с ZK\n- Партиций: миллионы вместо ~200K\n- Propagation метаданных: через replicated log, не ZK-watch\n- Startup: не нужно ждать ZK-соединения",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как мигрировать с ZooKeeper на KRaft?",
+        "answer": "Kafka 3.x поддерживает ZK и KRaft параллельно через migration mode. Процесс: 1) развернуть KRaft controller quorum рядом с ZK, 2) запустить ZK-to-KRaft migration (kafka-metadata-migration.sh), 3) перевести брокеры в KRaft mode поочерёдно, 4) удалить ZK. Kafka 4.0 не поддерживает ZK — миграция обязательна перед мажорным апгрейдом."
+      },
+      {
+        "question": "Зачем нечётное число Controller nodes?",
+        "answer": "Raft требует кворум (majority) для принятия решений: N/2+1 нод должны быть доступны. При 3 нодах — кворум 2 (терпим потерю 1). При 5 нодах — кворум 3 (терпим потерю 2). Чётное число (4) не даёт преимущества: кворум тот же 3, но добавляет стоимость. Для небольших кластеров 3 Controller, для критичных production — 5."
+      }
+    ],
+    "tags": ["kafka", "kraft", "architecture"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "При проектировании Cassandra таблицы какой принцип является ключевым и почему?",
+    "referenceAnswer": "Query-first design: таблица проектируется под конкретный access pattern, а не под нормализацию. Cassandra не поддерживает JOIN — денормализация обязательна. Partition key определяет физическое расположение данных (равномерность + доступность); clustering key — порядок внутри партиции.",
+    "explanation": "## Cassandra: Query-First Design\n\nCassandra оптимизирована под конкретные паттерны чтения. В отличие от реляционных БД, нельзя сначала нормализовать данные, а потом написать любой запрос.\n\n### Правила проектирования\n\n1. Знай свои запросы **до** проектирования схемы\n2. Один запрос = одна таблица (денормализация — норма)\n3. Partition key распределяет данные равномерно по нодам\n4. Clustering key определяет порядок внутри партиции\n\n```cql\n-- Запрос: все события пользователя за последний час, сортированные по времени\nCREATE TABLE user_events_by_time (\n    user_id   UUID,\n    event_time TIMESTAMP,\n    event_type TEXT,\n    payload   TEXT,\n    PRIMARY KEY (user_id, event_time)\n) WITH CLUSTERING ORDER BY (event_time DESC);\n\n-- Запрос: топ-10 последних событий пользователя\nSELECT * FROM user_events_by_time\nWHERE user_id = ? LIMIT 10;\n\n-- НЕ работает (нет partition key):\nSELECT * FROM user_events_by_time WHERE event_type = 'CLICK';\n-- ↑ Full scan всего кластера — крайне неэффективно\n```\n\n### Анти-паттерны\n\n- **Большие партиции**: partition key с низкой кардинальностью (например, дата) → один узел перегружен. Решение: bucket (user_id + date_bucket)\n- **Unbounded partitions**: без LIMIT данные могут расти бесконечно\n- **Частые DELETE**: tombstones накапливаются и замедляют чтение\n- **ALLOW FILTERING**: полный scan — запрещён в production",
+    "options": [
+      {
+        "id": "f1",
+        "text": "Data-first: нормализовать схему, потом писать запросы",
+        "correct": false
+      },
+      {
+        "id": "f2",
+        "text": "Query-first: проектировать таблицу под конкретный access pattern",
+        "correct": true
+      },
+      {
+        "id": "f3",
+        "text": "Index-first: создавать индексы на все колонки для гибкости",
+        "correct": false
+      },
+      {
+        "id": "f4",
+        "text": "Consistency-first: настраивать QUORUM для всех операций",
+        "correct": false
+      }
+    ],
+    "followUps": [
+      {
+        "question": "Что такое tombstone и почему они опасны?",
+        "answer": "Tombstone — маркер удаления в Cassandra (DELETE не удаляет данные мгновенно, а оставляет tombstone). При чтении все tombstones должны быть просканированы и отфильтрованы. Если tombstones накапливаются (частые DELETE, TTL-записи), чтение замедляется экспоненциально. Параметр gc_grace_seconds (default 10 дней) определяет когда tombstones удаляются при compaction. Мониторинг: scylla_tombstones_live, cassandra.compaction.TotalCompactionsCompleted."
+      },
+      {
+        "question": "Как Cassandra обеспечивает tunable consistency?",
+        "answer": "Каждый запрос может иметь свой уровень консистентности: ONE (быстро, stale возможен), QUORUM (N/2+1 нод, баланс), ALL (все ноды, медленно). Правило сильной консистентности: W + R > N. При replication_factor=3: QUORUM + QUORUM = 2+2 > 3 → strong consistency. Это позволяет разные гарантии для разных операций: критичные записи QUORUM, аналитические чтения ONE."
+      }
+    ],
+    "tags": ["nosql", "cassandra", "data-modeling"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как работает Docker multi-stage build и почему это критично для production-образов Go и Java?",
+    "referenceAnswer": "Multi-stage build: несколько FROM в одном Dockerfile. Первая стадия (builder) содержит весь build toolchain и компилирует артефакт. Вторая стадия (runtime) копирует только скомпилированный артефакт из первой. Результат: образ runtime не содержит компилятора, исходников, кэша зависимостей. Go: scratch образ ~10MB вместо golang:1.21 ~800MB. Java: distroless/java17 ~250MB вместо maven:3.9 ~500MB. Уменьшение attack surface и скорость pull.",
+    "explanation": "## Docker Multi-Stage Builds\n\n### Go: от 800MB до 10MB\n\n```dockerfile\n# Stage 1: Build\nFROM golang:1.22-alpine AS builder\nWORKDIR /app\n\n# Кэшируем зависимости (не пересобираются при изменении кода)\nCOPY go.mod go.sum ./\nRUN go mod download\n\nCOPY . .\nRUN CGO_ENABLED=0 GOOS=linux go build \\\n    -ldflags='-w -s' \\\n    -o /app/server ./cmd/server\n\n# Stage 2: Runtime (scratch = пустой образ)\nFROM scratch\nCOPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\nCOPY --from=builder /app/server /server\nEXPOSE 8080\nENTRYPOINT [\"/server\"]\n# Итоговый размер: ~10-15MB\n```\n\n### Java: distroless вместо JDK\n\n```dockerfile\n# Stage 1: Build\nFROM maven:3.9-eclipse-temurin-17 AS builder\nWORKDIR /app\nCOPY pom.xml .\nRUN mvn dependency:go-offline -B  # кэш зависимостей\nCOPY src ./src\nRUN mvn package -DskipTests -B\n\n# Stage 2: JRE (custom via jlink)\nFROM eclipse-temurin:17 AS jre-builder\nRUN jlink --no-header-files --no-man-pages \\\n    --compress=2 --strip-debug \\\n    --add-modules java.base,java.logging,java.net.http \\\n    --output /jre\n\n# Stage 3: Runtime\nFROM gcr.io/distroless/base-debian12\nCOPY --from=jre-builder /jre /jre\nCOPY --from=builder /app/target/app.jar /app.jar\nENVIRONMENT PATH=\"/jre/bin:${PATH}\"\nEXPOSE 8080\nENTRYPOINT [\"java\", \"-jar\", \"/app.jar\"]\n# Итоговый размер: ~120MB vs 500MB для maven образа\n```\n\n### Почему distroless?\n- Нет shell (ash/bash) → меньше attack vectors\n- Нет пакетного менеджера → нельзя установить malware\n- Минимальный набор библиотек",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как BuildKit cache mounts ускоряют сборку?",
+        "answer": "BuildKit (--mount=type=cache) позволяет кэшировать директории между сборками: maven ~/.m2, go mod cache, npm node_modules. В отличие от обычного layer cache, mount cache не попадает в финальный образ и не инвалидируется при изменении Dockerfile. При изменении одного Java-файла зависимости не перекачиваются. Включается через DOCKER_BUILDKIT=1 или в современных версиях Docker автоматически."
+      },
+      {
+        "question": "Чем scratch отличается от alpine как базового образа для Go?",
+        "answer": "scratch — абсолютно пустой образ (0 байт). Бинарник должен быть fully static (CGO_ENABLED=0). Нет shell, нет CA certificates (нужно скопировать отдельно), нет /etc/passwd (проблемы с USER). Alpine (~5MB) имеет musl libc, shell, базовые утилиты — удобнее для дебага, но больше attack surface. Для production-критичных сервисов — scratch или distroless. Для сервисов требующих отладки — alpine."
+      }
+    ],
+    "tags": ["docker", "containers", "security"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Какой паттерн решает проблему «кто управляет инфраструктурой» в команде из 10+ инженеров, работающих с Terraform?",
+    "referenceAnswer": "GitOps для Terraform через Atlantis: изменения только через PR → plan в комментарии PR → ревью → approve → apply. Никакого прямого доступа к terraform apply у разработчиков. State в remote backend с locking.",
+    "explanation": "## Terraform в команде: Atlantis и GitOps-подход\n\n### Проблемы без Atlantis\n\n- Разработчики применяют изменения локально → нет ревью\n- Race conditions: двое делают apply одновременно → конфликт state\n- Нет аудита кто и когда применял изменения\n- Разные версии Terraform у разных разработчиков\n\n### Atlantis Workflow\n\n```\n1. Инженер создаёт PR с Terraform изменениями\n2. Atlantis автоматически запускает terraform plan\n3. Plan output — в комментарий PR\n4. Команда ревьюирует plan (не только код!)\n5. Approve PR\n6. Atlantis запускает terraform apply\n7. Result — в комментарий PR\n```\n\n```yaml\n# atlantis.yaml в корне репозитория\nversion: 3\nprojects:\n- name: production-eks\n  dir: infra/production/eks\n  workspace: default\n  terraform_version: 1.7.0\n  autoplan:\n    when_modified: [\"*.tf\", \"../*.tf\"]\n    enabled: true\n  apply_requirements: [approved, mergeable]\n```\n\n### Дополнительные практики\n\n- **tflint**: lint Terraform до plan\n- **checkov**: security scanning (открытые SG, отсутствие шифрования)\n- **terratest**: интеграционные тесты инфраструктуры на Go\n- **Terraform Cloud/Enterprise**: альтернатива Atlantis с UI",
+    "options": [
+      {
+        "id": "g1",
+        "text": "Каждый разработчик хранит свой .tfstate локально",
+        "correct": false
+      },
+      {
+        "id": "g2",
+        "text": "GitOps через Atlantis: PR → plan → review → apply, только через Git",
+        "correct": true
+      },
+      {
+        "id": "g3",
+        "text": "Один выделенный terraform-инженер применяет все изменения вручную",
+        "correct": false
+      },
+      {
+        "id": "g4",
+        "text": "Terraform Workspaces устраняет все конфликты автоматически",
+        "correct": false
+      }
+    ],
+    "followUps": [
+      {
+        "question": "Как тестировать Terraform модули?",
+        "answer": "Terratest (Go) разворачивает реальную инфраструктуру в изолированном аккаунте/проекте, валидирует результат (например, проверяет что EKS кластер доступен) и уничтожает. Это интеграционные тесты — медленные (10-30 минут) и дорогие. Для unit-тестов: terraform validate (синтаксис), tflint (правила), checkov (security). conftest с Open Policy Agent — политики на Rego для проверки конфигурации без деплоя."
+      },
+      {
+        "question": "Как управлять секретами в Terraform конфигурации?",
+        "answer": "Никогда не хранить секреты в .tf файлах или variables.tf со значениями — они попадут в state. Рекомендуется: передавать через environment variables (TF_VAR_db_password), читать из AWS Secrets Manager через data source, или использовать Vault provider. Сам state файл содержит секреты в plaintext — поэтому обязательно server-side encryption S3 bucket и строгий IAM доступ."
+      }
+    ],
+    "tags": ["iac", "terraform", "cicd", "cloud"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни Kafka Log Compaction: что это такое, как работает и когда применяется?",
+    "referenceAnswer": "Log Compaction (`cleanup.policy=compact`): Kafka сохраняет только последнее значение для каждого ключа, удаляя старые версии при compaction. Tombstone (value=null) означает удаление ключа. Применяется для: changelog топиков (Kafka Streams state store), CDC changelog таблиц, хранения последнего состояния без ограничения retention по времени. Compacted топик — не мгновенный key-value store: старые записи видны до compaction.",
+    "explanation": "## Kafka Log Compaction\n\n### Механизм\n\n```\nДо compaction (топик users, cleanup.policy=compact):\noffset: 0  key:user-1  value:{name:\"Alice\", age:25}\noffset: 1  key:user-2  value:{name:\"Bob\", age:30}\noffset: 2  key:user-1  value:{name:\"Alice\", age:26}  ← обновление\noffset: 3  key:user-3  value:{name:\"Carol\", age:28}\noffset: 4  key:user-2  value:null                    ← tombstone\noffset: 5  key:user-1  value:{name:\"Alice\", age:27}  ← обновление\n\nПосле compaction:\noffset: 3  key:user-3  value:{name:\"Carol\", age:28}\noffset: 5  key:user-1  value:{name:\"Alice\", age:27}\n(user-2 удалён — tombstone)\n```\n\n### Конфигурация\n\n```properties\n# Топик с compaction\ncleanup.policy=compact\n\n# Комбинированный режим: compaction + retention по времени\ncleanup.policy=compact,delete\nretention.ms=604800000  # 7 дней retention + compaction\n\n# Агрессивность compaction\nmin.cleanable.dirty.ratio=0.5  # компактировать когда 50% dirty\ndelete.retention.ms=86400000   # tombstones хранятся 24ч после compaction\n```\n\n### Использование: Kafka Streams State Store\n\n```\nKafka Streams aggregation → state store (RocksDB)\n                          → changelog топик (compact)\n\nПри перезапуске: восстановление state из changelog топика\n→ Consumer читает compacted топик с earliest offset\n→ Получает последнее состояние для каждого ключа\n```\n\n### Важно знать\n- Compaction не мгновенный — `cleaner.threads` влияет на скорость\n- Tombstone видимы консьюмеру в течение `delete.retention.ms`\n- Downstream должен обрабатывать tombstone (удалять запись в DB)",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как tombstone взаимодействует с downstream PostgreSQL?",
+        "answer": "Kafka Connect Sink connector при получении tombstone (value=null) должен выполнить DELETE в PostgreSQL для соответствующего ключа. Большинство стандартных JDBC sink коннекторов поддерживают это через delete.enabled=true. При кастомном консьюмере нужно явно проверять record.value() == null и выполнять DELETE или soft-delete. Игнорирование tombstones приводит к расхождению состояния между Kafka и downstream."
+      },
+      {
+        "question": "Можно ли использовать compacted топик как замену базе данных?",
+        "answer": "Нет — compaction не мгновенный и не гарантирует что в каждый момент времени хранится только последнее значение. Консьюмер может прочитать несколько версий одного ключа. Кроме того, нет O(1) lookup по ключу — нужно читать весь лог. Правильное использование: compacted топик как дешёвое персистентное хранилище для consumer group перезапусков, не как KV store. Для KV — Redis или RocksDB."
+      }
+    ],
+    "tags": ["kafka", "storage", "compaction"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как работает Event Sourcing в связке с CQRS? Назови преимущества, недостатки и когда применять.",
+    "referenceAnswer": "Event Sourcing: состояние агрегата хранится как иммутабельная последовательность событий, текущее состояние = replay событий. CQRS разделяет Command side (EventStore) и Query side (оптимизированная read-модель, обновляемая event handlers). Преимущества: полный аудит, temporal queries, event-driven интеграция. Недостатки: сложность schema evolution, eventual consistency read-модели, overhead при rebuilding состояния. Применять: финтех, аудит-критичные системы, сложная бизнес-логика.",
+    "explanation": "## Event Sourcing + CQRS\n\n### Event Sourcing: вместо UPDATE — EVENT\n\n```\nТрадиционный подход:\nUPDATE orders SET status='shipped', updated_at=NOW() WHERE id=123\n→ история потеряна, нельзя узнать кто и когда изменил\n\nEvent Sourcing:\nINSERT INTO events (aggregate_id, type, payload, timestamp)\nVALUES (123, 'OrderShipped', '{\"carrier\":\"FedEx\",\"trackingId\":\"...\"}', NOW())\n\n→ Текущее состояние = fold(events) = replay всех событий\n→ Состояние в любой момент времени: replay до нужного timestamp\n```\n\n### CQRS + Event Sourcing\n\n```\nCommand Side:\n  PlaceOrderCommand → OrderPlacedEvent → EventStore (append-only)\n  ShipOrderCommand  → OrderShippedEvent → EventStore\n\nEvent Store публикует события в Kafka\n                    ↓\nEvent Handlers (Kafka consumers):\n  → PostgreSQL read-model: заказы для dashboard\n  → Elasticsearch: полнотекстовый поиск по заказам\n  → Redis: статистика в реальном времени\n```\n\n```java\n// Реконструкция состояния заказа из событий\npublic Order reconstruct(List<Event> events) {\n    return events.stream()\n        .reduce(new Order(), Order::apply, (a, b) -> b);\n}\n\n// Snapshot для оптимизации (каждые N событий)\npublic void saveSnapshot(Order order, long eventVersion) {\n    snapshotStore.save(order.getId(), order, eventVersion);\n}\n```\n\n### Когда НЕ применять\n- CRUD без бизнес-логики (overkill)\n- Команда не знакома с паттерном\n- Простые reporting-системы",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как решать проблему schema evolution событий в Event Sourcing?",
+        "answer": "События в EventStore иммутабельны — нельзя изменить старые. Решения: 1) Upcasting — при чтении старых событий трансформировать их к текущей схеме (event upcaster в Axon Framework), 2) Versioned events — OrderPlacedEventV1, OrderPlacedEventV2 с явной обработкой обеих версий, 3) Weak schema (JSON с optional полями). Protobuf с backward compatibility лучше Avro для событий: добавление optional полей безопасно."
+      },
+      {
+        "question": "Что такое Saga Pattern в контексте Event Sourcing?",
+        "answer": "Saga — механизм координации распределённой транзакции через события. Process Manager (Saga) слушает события и отправляет команды другим агрегатам. При ошибке публикует compensating events (компенсирующие транзакции). В Axon Framework — @Saga аннотация. Choreography saga: каждый сервис слушает события и реагирует. Orchestration saga: центральный process manager управляет потоком. Главный trade-off: eventual consistency vs simple code."
+      },
+      {
+        "question": "Как Kafka используется как Event Store?",
+        "answer": "Kafka с retention=forever и cleanup.policy=compact может выступать Event Store: append-only лог с гарантированным порядком в партиции. Ключ сообщения = aggregate ID обеспечивает попадание всех событий агрегата в одну партицию (порядок гарантирован). Ограничения: нет transactional reads (snapshot + events атомарно), нет ad-hoc queries по payload. EventStoreDB — специализированное решение с projection, subscriptions и атомарными операциями."
+      }
+    ],
+    "tags": ["architecture", "event-sourcing", "cqrs", "patterns"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что такое HPA в Kubernetes и каковы его ограничения при масштабировании по CPU?",
+    "referenceAnswer": "HPA (Horizontal Pod Autoscaler) масштабирует число реплик на основе метрик. Ограничения CPU: CPU usage — lagging indicator (под уже перегружен когда HPA реагирует), cold start задержка новых подов, неэффективен для burst трафика. Лучшие альтернативы: KEDA (event-driven scaling по Kafka lag, queue depth) или custom metrics.",
+    "explanation": "## Kubernetes HPA: принцип работы и ограничения\n\n### Как работает HPA\n\n```yaml\napiVersion: autoscaling/v2\nkind: HorizontalPodAutoscaler\nmetadata:\n  name: order-service-hpa\nspec:\n  scaleTargetRef:\n    apiVersion: apps/v1\n    kind: Deployment\n    name: order-service\n  minReplicas: 2\n  maxReplicas: 20\n  metrics:\n  - type: Resource\n    resource:\n      name: cpu\n      target:\n        type: Utilization\n        averageUtilization: 70  # % от requests\n  - type: Resource\n    resource:\n      name: memory\n      target:\n        type: Utilization\n        averageUtilization: 80\n  behavior:\n    scaleUp:\n      stabilizationWindowSeconds: 60\n    scaleDown:\n      stabilizationWindowSeconds: 300  # медленный scale-down\n```\n\n### Ограничения CPU-based scaling\n\n| Проблема | Описание |\n|---|---|\n| **Lagging indicator** | CPU растёт после перегрузки, не до неё |\n| **Cold start** | Новый JVM-под прогревается 30-60 сек |\n| **Burst трафик** | HPA не успевает за spike |\n| **Stateful workloads** | Scale-down = потеря сессий |\n\n### KEDA: Event-Driven Autoscaling\n\n```yaml\n# KEDA: масштабирование по Kafka consumer lag\napiVersion: keda.sh/v1alpha1\nkind: ScaledObject\nspec:\n  triggers:\n  - type: kafka\n    metadata:\n      topic: orders\n      consumerGroup: order-processor\n      lagThreshold: \"100\"  # scale если lag > 100\n```\n\nKEDA масштабирует **проактивно** (по глубине очереди), а не реактивно (по CPU).",
+    "options": [
+      {
+        "id": "h1",
+        "text": "HPA идеально подходит для burst трафика — реагирует мгновенно",
+        "correct": false
+      },
+      {
+        "id": "h2",
+        "text": "CPU — lagging indicator; HPA реагирует после перегрузки, не до неё",
+        "correct": true
+      },
+      {
+        "id": "h3",
+        "text": "HPA может масштабировать StatefulSet без ограничений",
+        "correct": false
+      },
+      {
+        "id": "h4",
+        "text": "HPA заменяет VPA при вертикальном масштабировании",
+        "correct": false
+      }
+    ],
+    "followUps": [
+      {
+        "question": "Почему stabilizationWindowSeconds важен для scale-down?",
+        "answer": "Без stabilization HPA может начать scale-down сразу после снижения нагрузки, а потом снова scale-up при следующем всплеске — флаппинг. stabilizationWindowSeconds=300 означает: HPA ждёт 5 минут стабильно низкой нагрузки перед уменьшением реплик. Это предотвращает thrashing и даёт время активным соединениям завершиться gracefully."
+      },
+      {
+        "question": "Как VPA дополняет HPA?",
+        "answer": "HPA масштабирует по горизонтали (число реплик), VPA — по вертикали (размер requests/limits). Одновременное использование обоих на CPU проблематично — они конкурируют. Рекомендуемый паттерн: VPA в режиме Off или Initial (рекомендации для правильного sizing requests), HPA для горизонтального масштабирования. Альтернатива: KEDA + VPA recommendation mode."
+      }
+    ],
+    "tags": ["kubernetes", "autoscaling", "performance"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как организовать secrets management в Kubernetes? Сравни Sealed Secrets и External Secrets Operator.",
+    "referenceAnswer": "K8s Secret по умолчанию хранится в etcd как base64 (не зашифровано). Sealed Secrets: Secret шифруется публичным ключом кластера, зашифрованный SealedSecret коммитится в Git. External Secrets Operator (ESO): в Git только ссылка на AWS Secrets Manager/Vault, реальные данные не покидают хранилище. ESO предпочтительнее: централизованная ротация, аудит в SM/Vault, меньше risk при компрометации Git репозитория.",
+    "explanation": "## Secrets Management в Kubernetes\n\n### Проблема с обычными K8s Secrets\n\n```bash\n# Secret хранится в etcd как base64 (НЕ шифрование!)\nkubectl get secret db-creds -o yaml\n# data:\n#   password: cGFzc3dvcmQxMjM=  ← echo cGFzc3dvcmQxMjM= | base64 -d = password123\n```\n\n### Sealed Secrets (Bitnami)\n\n```bash\n# Шифрование публичным ключом кластера\nkubeseal --cert https://sealed-secrets.cluster/v1/cert.pem \\\n  < secret.yaml > sealed-secret.yaml\n\n# sealed-secret.yaml безопасно коммитить в Git\n# Только кластер с приватным ключом может расшифровать\n```\n\n**Минус**: при ротации ключа кластера нужно перешифровать ВСЕ секреты.\n\n### External Secrets Operator (ESO)\n\n```yaml\napiVersion: external-secrets.io/v1beta1\nkind: ExternalSecret\nmetadata:\n  name: db-credentials\nspec:\n  refreshInterval: 1h\n  secretStoreRef:\n    kind: ClusterSecretStore\n    name: aws-secrets-manager\n  target:\n    name: db-creds          # создаётся K8s Secret\n    creationPolicy: Owner\n  data:\n  - secretKey: password\n    remoteRef:\n      key: production/db\n      property: password\n```\n\n**Плюсы ESO**:\n- Реальные секреты никогда не в Git\n- Централизованная ротация в AWS SM/Vault → автоматически в K8s\n- Аудит доступа в CloudTrail/Vault Audit Log\n- Динамические секреты (Vault Database Secrets Engine: временные DB credentials)\n\n### HashiCorp Vault + Vault Agent Injector\n\n```yaml\n# Аннотации для инжекции секретов через sidecar\nannotations:\n  vault.hashicorp.com/agent-inject: \"true\"\n  vault.hashicorp.com/agent-inject-secret-db: \"database/creds/myapp\"\n  vault.hashicorp.com/role: \"myapp-role\"\n# Vault Agent монтирует файл /vault/secrets/db с credentials\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что такое dynamic secrets в HashiCorp Vault и почему это лучше статических?",
+        "answer": "Vault Database Secrets Engine генерирует временные DB-credentials по запросу: уникальный username/password с TTL (например, 1 час). По истечении TTL credentials автоматически отзываются. Приложение через Vault Agent получает новые credentials до истечения старых. Преимущества: компрометация credentials временна (максимальный ущерб = TTL), нет shared passwords между приложениями, полный аудит кто и когда получал доступ."
+      },
+      {
+        "question": "Как правильно настроить encryption at rest для etcd?",
+        "answer": "Kubernetes EncryptionConfiguration позволяет шифровать данные в etcd перед записью. Провайдеры: aescbc (AES-CBC), aesgcm (быстрее, рекомендуется), secretbox, KMS (ключ хранится во внешнем KMS — AWS KMS, Google Cloud KMS). KMS-провайдер предпочтителен: ключ шифрования никогда не покидает KMS, ротация ключей без перешифрования всех данных, аудит в CloudTrail. Managed K8s (EKS, GKE) часто включают encryption at rest по умолчанию."
+      }
+    ],
+    "tags": ["kubernetes", "security", "secrets"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что происходит при использовании `EXPLAIN ANALYZE` в PostgreSQL и на что обращать внимание в первую очередь?",
+    "referenceAnswer": "EXPLAIN ANALYZE выполняет запрос и показывает реальный план с фактическим временем и числом строк. Красные флаги: расхождение оценки rows vs actual rows (устаревшая статистика → ANALYZE), Seq Scan на большой таблице с фильтром (нет индекса), Nested Loop с большим outer set, высокий Buffers: read (много дискового I/O).",
+    "explanation": "## PostgreSQL EXPLAIN ANALYZE: чтение плана запроса\n\n```sql\nEXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)\nSELECT u.name, COUNT(o.id)\nFROM users u\nJOIN orders o ON u.id = o.user_id\nWHERE u.created_at > '2024-01-01'\nGROUP BY u.name;\n```\n\n### Читаем план снизу вверх\n\n```\n-> Hash Join (cost=520..1240 rows=1000 width=40)\n             (actual time=12.5..45.3 rows=850 loops=1)\n   Buffers: shared hit=1200 read=300\n   -> Seq Scan on orders\n      (cost=0..890 rows=50000 width=8)\n      (actual time=0.1..28.5 rows=50000 loops=1)\n   -> Hash (actual time=12.1..12.1 rows=850 loops=1)\n      -> Index Scan using idx_users_created_at on users\n         (cost=0..25 rows=1000 width=20)\n         (actual time=0.03..11.8 rows=850 loops=1)\n         Index Cond: (created_at > '2024-01-01')\n```\n\n### Красные флаги\n\n| Признак | Проблема | Решение |\n|---|---|---|\n| `rows=1000` estimate vs `rows=1M` actual | Устаревшая статистика | `ANALYZE table` |\n| `Seq Scan` на большой таблице | Нет индекса | `CREATE INDEX CONCURRENTLY` |\n| `Nested Loop` с > 10K outer rows | N+1 проблема | Rewrite как Hash Join |\n| `Buffers: read=10000` | Много disk I/O | Увеличить shared_buffers, индекс |\n| `loops=1000` в Nested Loop | Вызывается 1000 раз | Часто N+1 в ORM |\n\n### Полезные команды\n\n```sql\n-- Обновить статистику\nANALYZE users;\n\n-- Принудительно использовать/запретить индекс\nSET enable_seqscan = off;  -- только для тестирования!\n\n-- Visualize: paste в https://explain.depesz.com\n```",
+    "options": [
+      {
+        "id": "i1",
+        "text": "Показывает только предполагаемый план без выполнения запроса",
+        "correct": false
+      },
+      {
+        "id": "i2",
+        "text": "Выполняет запрос и показывает реальное время и строки; ищем расхождение оценки и реальности",
+        "correct": true
+      },
+      {
+        "id": "i3",
+        "text": "Автоматически создаёт недостающие индексы",
+        "correct": false
+      },
+      {
+        "id": "i4",
+        "text": "Блокирует таблицу на время выполнения",
+        "correct": false
+      }
+    ],
+    "followUps": [
+      {
+        "question": "Почему расхождение оценки rows и actual rows — это проблема?",
+        "answer": "PostgreSQL планировщик выбирает план на основе оценок: если ожидает 100 строк но получает 100K — выбирает Nested Loop вместо Hash Join, что на порядки медленнее. Причина расхождения: устаревшая статистика (не запускался ANALYZE), нетипичное распределение данных, коррелированные предикаты. Решения: ANALYZE, увеличить default_statistics_target для колонок с нетипичным распределением, CREATE STATISTICS для коррелированных колонок."
+      },
+      {
+        "question": "Как диагностировать медленные запросы в production без EXPLAIN ANALYZE?",
+        "answer": "pg_stat_statements (расширение) накапливает статистику по всем запросам: total_time, mean_time, calls, rows. Запрос SELECT * FROM pg_stat_statements ORDER BY total_time DESC LIMIT 20 находит самые дорогие запросы. auto_explain (расширение) автоматически логирует EXPLAIN ANALYZE для запросов дольше log_min_duration. В Grafana: PostgreSQL exporter публикует pg_stat_statements как метрики."
+      }
+    ],
+    "tags": ["postgres", "performance", "query-optimization"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как работает Distributed Rate Limiting с Redis? Сравни алгоритмы Token Bucket и Sliding Window.",
+    "referenceAnswer": "Token Bucket: корзина с токенами (rate N/sec); запрос тратит токен, нет токена — reject. Позволяет burst. Sliding Window Counter: для каждого user_id Sorted Set с timestamp запросов; удаляем старше window; ZCARD = count. Атомарность через Lua script. Преимущество над Fixed Window: нет boundary burst (двойной всплеск на стыке окон). Distributed: Redis Cluster/Sentinel обеспечивает consistency между instance-ами приложения.",
+    "explanation": "## Distributed Rate Limiting с Redis\n\n### Проблема без distributed rate limiting\n\n```\n10 instance-ов order-service, каждый с локальным rate limiter 100 rps\n→ фактический лимит: 1000 rps на пользователя\n→ Решение: централизованный счётчик в Redis\n```\n\n### Token Bucket на Redis\n\n```lua\n-- Lua скрипт (атомарный)\nlocal key = KEYS[1]  -- \"rate:user:123\"\nlocal capacity = tonumber(ARGV[1])  -- 100 токенов\nlocal rate = tonumber(ARGV[2])      -- 10 токенов/сек\nlocal now = tonumber(ARGV[3])\n\nlocal bucket = redis.call('HMGET', key, 'tokens', 'last_refill')\nlocal tokens = tonumber(bucket[1]) or capacity\nlocal last_refill = tonumber(bucket[2]) or now\n\n-- Пополнение токенов\nlocal elapsed = (now - last_refill) / 1000\ntokens = math.min(capacity, tokens + elapsed * rate)\n\nif tokens >= 1 then\n    tokens = tokens - 1\n    redis.call('HMSET', key, 'tokens', tokens, 'last_refill', now)\n    redis.call('EXPIRE', key, 3600)\n    return 1  -- allowed\nelse\n    return 0  -- rejected\nend\n```\n\n### Sliding Window Counter\n\n```lua\n-- Sorted Set: timestamp → request_id\nlocal key = \"sw:\" .. KEYS[1]  -- user_id\nlocal now = tonumber(ARGV[1])\nlocal window = tonumber(ARGV[2])  -- 60000ms\nlocal limit = tonumber(ARGV[3])\n\nredis.call('ZREMRANGEBYSCORE', key, 0, now - window)\nlocal count = tonumber(redis.call('ZCARD', key))\n\nif count < limit then\n    redis.call('ZADD', key, now, now .. \"-\" .. math.random())\n    redis.call('PEXPIRE', key, window)\n    return 1\nelse\n    return 0\nend\n```\n\n### Fail Open vs Fail Closed\n\nПри Redis недоступности: **fail open** (пропускать трафик) — предпочтительно для UX. **Fail closed** — для безопасности/billing.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Почему Fixed Window Counter имеет проблему boundary burst?",
+        "answer": "При лимите 100 rps в минуту: если пользователь шлёт 100 запросов в 23:59 и 100 в 00:00 — оба окна обнуляются независимо. Итого 200 запросов за 2 секунды на границе окна — вдвое больше лимита. Sliding Window решает это: всегда смотрит на последние X секунд, не на фиксированные временные окна."
+      },
+      {
+        "question": "Как организовать rate limiting на уровне API Gateway vs приложения?",
+        "answer": "API Gateway (Kong, AWS API GW, Nginx): rate limiting до попадания в приложение, защита от DDoS, простая конфигурация. Минус: грубые ключи (IP, API key). Application-level: точные ключи (user_id, tenant_id), бизнес-логика (разные лимиты для free/premium). Рекомендуется оба уровня: gateway как грубый фильтр, приложение как точный. Redis между ними обеспечивает согласованность."
+      }
+    ],
+    "tags": ["redis", "patterns", "rate-limiting", "cloud"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой паттерн описывает хранение «последнего известного состояния» для каждого ключа с возможностью replay в Apache Kafka?",
+    "referenceAnswer": "Log Compaction с cleanup.policy=compact: Kafka хранит только последнее значение для каждого ключа. Tombstone (value=null) удаляет ключ. Используется для changelog топиков и Kafka Streams state stores.",
+    "explanation": "## Kafka Log Compaction vs Retention-based Deletion\n\n### Два режима cleanup\n\n**delete** (default): удаляет сегменты по `retention.ms` или `retention.bytes`.\n**compact**: удаляет старые версии ключей, оставляет только последнее значение.\n\n```\nТопик orders (cleanup.policy=compact):\n[K1:v1] [K2:v1] [K1:v2] [K3:v1] [K2:v2] [K1:v3]\n                                    ↓ compaction\n                       [K1:v3] [K2:v2] [K3:v1]\n```\n\n### Применение\n\n```\n1. Kafka Streams state store:\n   aggregation результаты → changelog топик (compact)\n   При рестарте consumer: читает compact топик, восстанавливает state\n\n2. CDC changelog:\n   Debezium читает WAL → compact топик orders\n   Downstream может прочитать текущее состояние всех заказов\n\n3. Config/lookup tables:\n   Сервис публикует конфигурацию в compact топик\n   Consumer при старте загружает текущее состояние\n```\n\n### Конфигурация\n\n```bash\nkafka-topics.sh --create \\\n  --topic user-state \\\n  --config cleanup.policy=compact \\\n  --config min.cleanable.dirty.ratio=0.1 \\\n  --config segment.ms=3600000\n```\n\n**Комбинация** `compact,delete` — compaction + ограничение по времени.",
+    "options": [
+      {
+        "id": "j1",
+        "text": "Consumer Group Offset Management",
+        "correct": false
+      },
+      {
+        "id": "j2",
+        "text": "Log Compaction с cleanup.policy=compact",
+        "correct": true
+      },
+      {
+        "id": "j3",
+        "text": "Kafka Streams GlobalKTable без backing store",
+        "correct": false
+      },
+      {
+        "id": "j4",
+        "text": "retention.ms=max_long для бесконечного хранения",
+        "correct": false
+      }
+    ],
+    "followUps": [
+      {
+        "question": "Почему min.cleanable.dirty.ratio важен для производительности?",
+        "answer": "dirty.ratio = доля «грязных» (неочищенных) данных. При min.cleanable.dirty.ratio=0.5 compaction запускается когда 50% данных — старые версии. Низкое значение (0.1): частые compaction, меньше дублей, больше I/O. Высокое (0.9): редкие compaction, накапливаются дубли, но меньше overhead на cleaner. Для changelog топиков Kafka Streams рекомендуется 0.1-0.3 для быстрого восстановления state."
+      },
+      {
+        "question": "Как consumer читает compacted топик при первом запуске?",
+        "answer": "Consumer с auto.offset.reset=earliest читает весь топик с начала. Даже в compacted топике он увидит несколько версий одного ключа (compaction не мгновенный). Финальное состояние нужно формировать на стороне consumer: map key → last seen value. Kafka Streams StateStore делает это автоматически. При использовании GlobalKTable Kafka Streams библиотека сама восстанавливает последнее состояние для каждого ключа."
+      }
+    ],
+    "tags": ["kafka", "storage", "streams"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как реализовать observability для Go-сервиса? Специфика pprof, slog и OpenTelemetry.",
+    "referenceAnswer": "Go: встроенный pprof для CPU/heap/goroutine профилирования через /debug/pprof endpoint. slog (Go 1.21+) для структурного JSON-логирования с trace_id в контексте. OpenTelemetry SDK для трейсинга (otelhttp middleware, otelsql для DB). GODEBUG=gctrace=1 для GC диагностики, GOMEMLIMIT для soft memory limit. Goroutine leak detection через go_goroutines метрику и goleak в тестах.",
+    "explanation": "## Observability для Go-сервисов\n\n### Профилирование: pprof\n\n```go\nimport (\n    _ \"net/http/pprof\"\n    \"net/http\"\n)\n\nfunc main() {\n    // pprof endpoint — только для internal/debug!\n    go http.ListenAndServe(\":6060\", nil)\n    // ...\n}\n```\n\n```bash\n# CPU профиль 30 секунд\ngo tool pprof http://localhost:6060/debug/pprof/profile?seconds=30\n\n# Heap (память)\ngo tool pprof http://localhost:6060/debug/pprof/heap\n\n# Goroutine dump — найти leaks\ncurl http://localhost:6060/debug/pprof/goroutine?debug=2\n\n# Интерактивный UI\ngo tool pprof -http :8081 profile.pb.gz\n```\n\n### Структурное логирование: slog (Go 1.21+)\n\n```go\nlogger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{\n    Level:     slog.LevelInfo,\n    AddSource: true,\n}))\n\n// Логирование с trace_id из контекста\nfunc processOrder(ctx context.Context, orderID string) {\n    span := trace.SpanFromContext(ctx)\n    logger.InfoContext(ctx, \"processing order\",\n        slog.String(\"order_id\", orderID),\n        slog.String(\"trace_id\", span.SpanContext().TraceID().String()),\n        slog.String(\"span_id\",  span.SpanContext().SpanID().String()),\n    )\n}\n```\n\n### OpenTelemetry для трейсинга\n\n```go\nimport (\n    \"go.opentelemetry.io/otel\"\n    \"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp\"\n)\n\n// Автоматическая инструментация HTTP\nhttp.Handle(\"/\", otelhttp.NewHandler(myHandler, \"order-service\"))\n\n// Ручной span\ntracer := otel.Tracer(\"order-service\")\nctx, span := tracer.Start(ctx, \"validateOrder\")\ndefer span.End()\n```\n\n### GC и Memory\n\n```bash\nGOMEMLIMIT=512MiB ./server  # Soft memory limit (Go 1.19+)\nGOGC=50                     # Более агрессивный GC (default=100)\nGODEBUG=gctrace=1 ./server  # GC трейс в stderr\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как обнаружить goroutine leak в Go-сервисе?",
+        "answer": "Мониторинг метрики go_goroutines (Prometheus + prometheus/client_golang): если число горутин постоянно растёт без роста нагрузки — leak. В тестах: goleak.VerifyNone(t) проверяет что после теста нет дополнительных горутин. В production: pprof /debug/pprof/goroutine?debug=2 показывает все горутины со stack trace — ищем паттерны (заблокированные channel read/write, незакрытые context, HTTP connections без timeout)."
+      },
+      {
+        "question": "Чем GOMEMLIMIT отличается от ограничений container memory limit?",
+        "answer": "Container memory limit (cgroups) — жёсткий лимит ОС: при превышении процесс убивается (OOMKill). GOMEMLIMIT — soft limit для GC: при приближении к лимиту Go runtime запускает GC агрессивнее, не давая памяти превысить значение. GOMEMLIMIT должен быть ниже container limit (например, 80% от него), чтобы оставить место для non-heap памяти (goroutine stacks, OS buffers). Без GOMEMLIMIT GC может не успеть и контейнер получит OOMKill."
+      }
+    ],
+    "tags": ["observability", "go", "profiling", "opentelemetry"]
+  },
+  {
+    "directionSlug": "tools",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что такое DynamoDB Single-Table Design и почему он рекомендуется для production?",
+    "referenceAnswer": "Single-Table Design: все сущности в одной таблице, разные типы кодируются через PK/SK паттерны (PK=USER#id, SK=ORDER#timestamp). Позволяет получить связанные данные одним запросом вместо N запросов (как join). Рекомендуется так как DynamoDB оптимизирован под single-table access patterns; несколько таблиц = несколько round-trips без join.",
+    "explanation": "## DynamoDB Single-Table Design\n\n### Мотивация\n\nDynamoDB не поддерживает JOIN. Если каждая сущность в отдельной таблице — для получения user + orders + payments нужно 3 отдельных запроса. Single-Table Design позволяет получить всё одним запросом.\n\n### Паттерн ключей\n\n```\nТаблица: ecommerce\n\nPK              SK                  type      data\nUSER#u-123      PROFILE             user      {name, email}\nUSER#u-123      ORDER#2024-01-15    order     {status, total}\nUSER#u-123      ORDER#2024-01-20    order     {status, total}\nORDER#o-456     ITEM#prod-1         item      {qty, price}\nORDER#o-456     ITEM#prod-2         item      {qty, price}\nPRODUCT#p-789   DETAILS             product   {name, description}\n```\n\n```python\n# Запрос: все заказы пользователя (одна операция!)\ntable.query(\n    KeyConditionExpression=Key('PK').eq('USER#u-123') &\n                           Key('SK').begins_with('ORDER#')\n)\n\n# Запрос: все товары заказа\ntable.query(\n    KeyConditionExpression=Key('PK').eq('ORDER#o-456') &\n                           Key('SK').begins_with('ITEM#')\n)\n```\n\n### GSI для инвертированных запросов\n\n```\n# GSI: PK=type, SK=created_at\n# Запрос: все заказы со статусом PENDING (по времени)\ntable.query(\n    IndexName='GSI-by-type',\n    KeyConditionExpression=Key('type').eq('order') &\n                           Key('created_at').between(start, end),\n    FilterExpression=Attr('status').eq('PENDING')\n)\n```",
+    "options": [
+      {
+        "id": "k1",
+        "text": "Single-Table Design усложняет код и не даёт преимуществ",
+        "correct": false
+      },
+      {
+        "id": "k2",
+        "text": "Позволяет получать связанные сущности одним запросом без JOIN",
+        "correct": true
+      },
+      {
+        "id": "k3",
+        "text": "Все сущности имеют одинаковую структуру атрибутов",
+        "correct": false
+      },
+      {
+        "id": "k4",
+        "text": "Single-Table Design только для маленьких таблиц",
+        "correct": false
+      }
+    ],
+    "followUps": [
+      {
+        "question": "В чём ограничения DynamoDB по сравнению с PostgreSQL?",
+        "answer": "DynamoDB: item size ≤ 400KB, нет агрегаций (SUM, COUNT — нужен DynamoDB Streams + Lambda), нет сложных фильтров по произвольным атрибутам без scan (FilterExpression читает все данные, потом фильтрует), GSI eventual consistency. PostgreSQL легко даёт любые GROUP BY, оконные функции, полнотекстовый поиск. DynamoDB выигрывает только при простых access patterns с очень высоким throughput и необходимости serverless масштабирования."
+      },
+      {
+        "question": "Как мигрировать данные в DynamoDB при изменении access patterns?",
+        "answer": "DynamoDB не позволяет изменить PK/SK существующих элементов — только создать новые и удалить старые. Для изменения access pattern: 1) добавить новый GSI с нужными ключами (без даунтайма), 2) backfill старых данных через DynamoDB Streams или batch write, 3) переключить запросы на новый GSI. Это дорогостоящая операция — access patterns нужно планировать заранее."
+      }
+    ],
+    "tags": ["nosql", "dynamodb", "data-modeling"]
+  }
+]

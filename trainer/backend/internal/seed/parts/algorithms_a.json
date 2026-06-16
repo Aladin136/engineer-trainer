@@ -1,0 +1,292 @@
+[
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какова амортизированная сложность операции add() в Java ArrayList?",
+    "referenceAnswer": "O(1) амортизированно. Хотя при заполнении массива происходит копирование O(n), за n операций суммарно выполняется O(n) работы, что даёт O(1) на операцию.",
+    "explanation": "## Амортизированный анализ ArrayList.add()\n\nКаждый раз, когда массив заполняется, создаётся новый в 2× раза больше, и все элементы копируются.\n\n```java\n// Стоимость n операций add:\n// Копирований: 1 + 2 + 4 + ... + n = 2n - 1 = O(n)\n// Делим на n операций: O(n) / n = O(1) амортизированно\nList<Integer> list = new ArrayList<>();\nfor (int i = 0; i < n; i++) {\n    list.add(i); // O(1) amortized\n}\n```\n\n### Аналоги в Go\n\n```go\nvar s []int\nfor i := 0; i < n; i++ {\n    s = append(s, i) // O(1) amortized — Go удваивает capacity\n}\n```\n\n### Сравнение структур\n\n| Структура | add/append | get(i) | remove(middle) |\n|---|---|---|---|\n| ArrayList / slice | O(1) amorт. | O(1) | O(n) |\n| LinkedList | O(1) | O(n) | O(1) после поиска |\n\nАмортизация работает, потому что «дорогие» операции случаются экспоненциально реже. При factor=2 суммарная стоимость остаётся линейной.",
+    "options": [
+      { "id": "a1", "text": "O(n) всегда", "correct": false },
+      { "id": "a2", "text": "O(1) амортизированно", "correct": true },
+      { "id": "a3", "text": "O(log n)", "correct": false },
+      { "id": "a4", "text": "O(1) гарантированно", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что произойдёт, если выбрать factor роста 1.5 вместо 2?",
+        "answer": "Амортизация сохраняется O(1), но перераспределения происходят чаще. Factor=1.5 экономит память (меньше неиспользованного пространства), но даёт больше копирований. Java использует 1.5 в JDK 17+, C++ vector — 2. Для write-heavy сценариев factor=2 быстрее; для memory-constrained — 1.5."
+      },
+      {
+        "question": "Как pre-allocation влияет на производительность?",
+        "answer": "ArrayList(initialCapacity) позволяет избежать всех перераспределений, если размер известен заранее. Это особенно важно в горячих путях: new ArrayList<>(n) вместо new ArrayList<>() экономит O(log n) resize-операций и уменьшает нагрузку на GC."
+      }
+    ],
+    "tags": ["arrays", "complexity", "amortized"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни паттерн sliding window. Когда применяется fixed window, а когда variable window? Дай пример каждого.",
+    "referenceAnswer": "Fixed window: окно фиксированного размера k движется по массиву, поддерживая агрегат (сумма, максимум) за O(n). Variable window: правый указатель расширяет окно, левый — сжимает при нарушении инварианта. Пример fixed: максимальная сумма подмассива длины k. Пример variable: наименьшая строка без повторяющихся символов.",
+    "explanation": "## Sliding Window: два варианта\n\n### Fixed Window — максимальная сумма подмассива длины k\n\n```java\npublic int maxSum(int[] nums, int k) {\n    int windowSum = 0, maxSum = 0;\n    for (int i = 0; i < k; i++) windowSum += nums[i]; // начальное окно\n    maxSum = windowSum;\n    for (int i = k; i < nums.length; i++) {\n        windowSum += nums[i] - nums[i - k]; // скользим\n        maxSum = Math.max(maxSum, windowSum);\n    }\n    return maxSum;\n}\n// Time: O(n), Space: O(1)\n```\n\n### Variable Window — Longest Substring Without Repeating\n\n```java\npublic int lengthOfLongestSubstring(String s) {\n    Map<Character, Integer> map = new HashMap<>();\n    int max = 0, left = 0;\n    for (int right = 0; right < s.length(); right++) {\n        char c = s.charAt(right);\n        if (map.containsKey(c))\n            left = Math.max(left, map.get(c) + 1); // сжимаем\n        map.put(c, right);\n        max = Math.max(max, right - left + 1);\n    }\n    return max;\n}\n// Time: O(n), Space: O(min(n, alphabet))\n```\n\n### Когда какой?\n\n- **Fixed**: «подмассив/подстрока ровно длины k», агрегат фиксированного окна\n- **Variable**: «минимальная/максимальная длина при условии», инвариант нарушается → сжимаем левый",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как найти минимальную подстроку, содержащую все символы t?",
+        "answer": "Minimum Window Substring: variable window с двумя счётчиками. Правый расширяет — добавляем символ, если нужен — декрементируем `have`. Когда `have == total`, запоминаем минимум и сжимаем левый. Итоговая сложность O(|s| + |t|)."
+      },
+      {
+        "question": "Как получить максимум в каждом окне размера k за O(n)?",
+        "answer": "Sliding Window Maximum: используем monotonic deque (ArrayDeque). Для каждого элемента: удаляем из начала deque индексы вне окна; удаляем из конца элементы <= текущего. Добавляем индекс. Голова deque — всегда максимум текущего окна. O(n) амортизированно — каждый элемент добавляется и удаляется ровно один раз."
+      }
+    ],
+    "tags": ["sliding-window", "two-pointers", "arrays"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Дан несортированный массив. Нужно найти k-й наибольший элемент с наилучшей средней сложностью. Какой алгоритм выбрать?",
+    "referenceAnswer": "QuickSelect: O(n) среднее, O(n²) worst case. Min-heap размера k — O(n log k), стабильная. Полная сортировка O(n log n) — избыточно.",
+    "explanation": "## K-й наибольший элемент: сравнение подходов\n\n### QuickSelect — O(n) среднее\n\n```java\npublic int findKthLargest(int[] nums, int k) {\n    // k-й наибольший = (n-k)-й наименьший\n    return quickSelect(nums, 0, nums.length - 1, nums.length - k);\n}\nprivate int quickSelect(int[] nums, int lo, int hi, int k) {\n    int pivot = partition(nums, lo, hi);\n    if (pivot == k) return nums[pivot];\n    return pivot < k ? quickSelect(nums, pivot + 1, hi, k)\n                     : quickSelect(nums, lo, pivot - 1, k);\n}\n```\n\n### Min-Heap размера k — O(n log k)\n\n```java\npublic int findKthLargestHeap(int[] nums, int k) {\n    PriorityQueue<Integer> heap = new PriorityQueue<>();\n    for (int num : nums) {\n        heap.offer(num);\n        if (heap.size() > k) heap.poll();\n    }\n    return heap.peek();\n}\n```\n\n### Выбор в зависимости от контекста\n\n| Сценарий | Выбор |\n|---|---|\n| Лучшее среднее, мутация OK | QuickSelect O(n) avg |\n| Стабильный O(n log k), поток | Min-Heap |\n| Данные уже частично отсортированы | Introselect |\n| Production Java | Arrays.sort → O(n log n), но проще |",
+    "options": [
+      { "id": "b1", "text": "Полная сортировка + индексация", "correct": false },
+      { "id": "b2", "text": "QuickSelect (лучшее среднее O(n))", "correct": true },
+      { "id": "b3", "text": "Min-heap размера n", "correct": false },
+      { "id": "b4", "text": "Бинарный поиск по значению", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Чем QuickSelect хуже QuickSort?",
+        "answer": "QuickSort рекурсивно сортирует обе половины — O(n log n). QuickSelect после партиции рекурсирует только в одну нужную половину, поэтому T(n) = T(n/2) + O(n), что даёт O(n) среднее. Worst case O(n²) при плохом выборе pivot — решается случайным pivot или медианой медиан (гарантирует O(n) worst case, но с большой константой)."
+      },
+      {
+        "question": "Как решить задачу, если данные приходят потоком?",
+        "answer": "Потоковый сценарий: min-heap фиксированного размера k. Для каждого нового элемента: если больше корня heap — заменяем. Heap размером k хранит k наибольших, корень — k-й наибольший. O(log k) на элемент, O(k) память — оптимально для бесконечного потока."
+      }
+    ],
+    "tags": ["sorting", "heap", "quickselect"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Объясни топологическую сортировку: алгоритм Кана (BFS) и DFS-подход. Как обнаружить цикл? Приведи производственный пример использования.",
+    "referenceAnswer": "Алгоритм Кана: вычислить in-degree вершин, начать с нулевыми in-degree в очередь, извлекать и уменьшать соседям in-degree — если ноль, добавлять. Если порядок содержит не все вершины — граф имеет цикл. DFS: цвет 0/1/2 (не посещён/в процессе/завершён), back-edge (1→1) = цикл. Применения: сборочные зависимости (Maven, Gradle), планировщик задач, компилятор зависимостей модулей.",
+    "explanation": "## Топологическая сортировка\n\n### Алгоритм Кана (BFS)\n\n```java\npublic int[] topoSort(int n, int[][] prerequisites) {\n    List<List<Integer>> adj = new ArrayList<>();\n    int[] inDeg = new int[n];\n    for (int i = 0; i < n; i++) adj.add(new ArrayList<>());\n    for (int[] p : prerequisites) {\n        adj.get(p[1]).add(p[0]); inDeg[p[0]]++;\n    }\n    Queue<Integer> q = new LinkedList<>();\n    for (int i = 0; i < n; i++) if (inDeg[i] == 0) q.offer(i);\n    int[] order = new int[n]; int idx = 0;\n    while (!q.isEmpty()) {\n        int u = q.poll(); order[idx++] = u;\n        for (int v : adj.get(u)) if (--inDeg[v] == 0) q.offer(v);\n    }\n    return idx == n ? order : new int[]{}; // пусто = цикл\n}\n// Time: O(V+E), Space: O(V+E)\n```\n\n### Обнаружение цикла через DFS\n\n```java\n// color[v]: 0=белый, 1=серый(в стеке), 2=чёрный(завершён)\nprivate boolean dfs(List<List<Integer>> adj, int[] color, int u) {\n    color[u] = 1;\n    for (int v : adj.get(u)) {\n        if (color[v] == 1) return true; // back-edge = цикл\n        if (color[v] == 0 && dfs(adj, color, v)) return true;\n    }\n    color[u] = 2; return false;\n}\n```\n\n### Production-примеры\n- Gradle/Maven: порядок сборки модулей с учётом зависимостей\n- Kubernetes: порядок запуска Pod-ов с initContainers\n- Workflow-движок: очерёдность шагов пайплайна",
+    "options": [],
+    "followUps": [
+      {
+        "question": "В чём разница Кана и DFS-подхода?",
+        "answer": "Алгоритм Кана итеративный (BFS), не требует рекурсии, легко обнаруживает цикл по количеству обработанных вершин. DFS-подход рекурсивный, добавляет вершины в стек после завершения обработки. Оба дают O(V+E). Кан предпочтительнее при risk of stack overflow (большие графы), DFS — если нужен постфиксный порядок."
+      },
+      {
+        "question": "Как обработать граф с несколькими корнями?",
+        "answer": "В алгоритме Кана все вершины с in-degree=0 добавляются в начальную очередь — несколько корней обрабатываются автоматически. В DFS запускаем обход для каждой непосещённой вершины внешним циклом. Это же решает задачу обнаружения цикла в несвязном DAG."
+      }
+    ],
+    "tags": ["graphs", "topology", "bfs", "dfs"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что такое monotonic stack и для каких классов задач он используется?",
+    "referenceAnswer": "Монотонный стек хранит элементы в порядке возрастания или убывания. Элементы выталкиваются, когда нарушается монотонность. Применяется для поиска ближайшего большего/меньшего элемента за O(n), вычисления площади гистограммы, трапециевидных паттернов в массиве.",
+    "explanation": "## Monotonic Stack\n\nИнвариант: элементы в стеке монотонно возрастают или убывают. При добавлении нового элемента выталкиваем нарушителей — момент выталкивания и есть «ответ» для выброшенного элемента.\n\n### Daily Temperatures — O(n)\n\n```java\npublic int[] dailyTemperatures(int[] t) {\n    int n = t.length;\n    int[] res = new int[n];\n    Deque<Integer> stack = new ArrayDeque<>(); // индексы, убывающий стек\n    for (int i = 0; i < n; i++) {\n        while (!stack.isEmpty() && t[i] > t[stack.peek()]) {\n            int idx = stack.pop();\n            res[idx] = i - idx; // нашли ближайший более тёплый день\n        }\n        stack.push(i);\n    }\n    return res;\n}\n```\n\n### Largest Rectangle in Histogram — O(n)\n\n```java\npublic int largestRectangle(int[] h) {\n    Deque<Integer> st = new ArrayDeque<>();\n    int max = 0, n = h.length;\n    for (int i = 0; i <= n; i++) {\n        int cur = (i == n) ? 0 : h[i];\n        while (!st.isEmpty() && cur < h[st.peek()]) {\n            int height = h[st.pop()];\n            int width = st.isEmpty() ? i : i - st.peek() - 1;\n            max = Math.max(max, height * width);\n        }\n        st.push(i);\n    }\n    return max;\n}\n// Time: O(n), Space: O(n)\n```\n\n### Классы задач\n- Next Greater Element / Previous Smaller Element\n- Largest Rectangle in Histogram\n- Trapping Rain Water\n- Stock Span Problem",
+    "options": [
+      { "id": "c1", "text": "Структура для поиска минимума за O(1) в любом диапазоне", "correct": false },
+      { "id": "c2", "text": "Структура для поиска ближайшего большего/меньшего элемента за O(n)", "correct": true },
+      { "id": "c3", "text": "Замена приоритетной очереди с O(log n) операциями", "correct": false },
+      { "id": "c4", "text": "Оптимизация BFS на графах", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как решить Trapping Rain Water за O(n) с монотонным стеком?",
+        "answer": "Для каждого элемента выталкиваем из стека элементы меньше текущего. При выталкивании элемента bottom: ширина = current_i - stack.peek() - 1, высота = min(h[current], h[stack.peek()]) - h[bottom]. Площадь воды += ширина * высота. Аналогичный результат за O(n)/O(1) — two-pointer подход с left_max и right_max массивами."
+      },
+      {
+        "question": "В чём преимущество монотонного стека перед brute-force O(n²)?",
+        "answer": "Brute-force для каждого элемента ищет ближайший больший — O(n²). Монотонный стек гарантирует, что каждый элемент добавляется и удаляется из стека ровно один раз, суммарно O(n) операций — амортизированный анализ аналогичен ArrayList.add()."
+      }
+    ],
+    "tags": ["stack", "monotonic-stack", "arrays"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Объясни Union-Find (DSU): структуру, path compression, union by rank. Какова итоговая сложность и где применяется в production?",
+    "referenceAnswer": "DSU хранит массив parent[] и rank[]. find() с path compression: parent[x] = find(parent[x]) — все узлы на пути сразу указывают на корень. union() by rank: дерево меньшего ранга присоединяется к большему. Итоговая сложность: O(α(n)) ≈ O(1) амортизированно. Применение: Kruskal MST, обнаружение цикла в графе, счёт компонент связности.",
+    "explanation": "## Union-Find (Disjoint Set Union)\n\n```java\nclass UnionFind {\n    int[] parent, rank;\n    UnionFind(int n) {\n        parent = new int[n]; rank = new int[n];\n        for (int i = 0; i < n; i++) parent[i] = i;\n    }\n    int find(int x) { // path compression\n        if (parent[x] != x) parent[x] = find(parent[x]);\n        return parent[x];\n    }\n    boolean union(int x, int y) { // union by rank\n        int px = find(x), py = find(y);\n        if (px == py) return false; // уже в одном множестве\n        if (rank[px] < rank[py]) { int tmp = px; px = py; py = tmp; }\n        parent[py] = px;\n        if (rank[px] == rank[py]) rank[px]++;\n        return true;\n    }\n}\n// Time: O(α(n)) per op — α — обратная функция Аккермана, практически ≤ 4\n```\n\n### Go версия\n\n```go\ntype DSU struct { parent, rank []int }\nfunc NewDSU(n int) *DSU {\n    d := &DSU{make([]int, n), make([]int, n)}\n    for i := range d.parent { d.parent[i] = i }\n    return d\n}\nfunc (d *DSU) Find(x int) int {\n    if d.parent[x] != x { d.parent[x] = d.Find(d.parent[x]) }\n    return d.parent[x]\n}\nfunc (d *DSU) Union(x, y int) bool {\n    px, py := d.Find(x), d.Find(y)\n    if px == py { return false }\n    if d.rank[px] < d.rank[py] { px, py = py, px }\n    d.parent[py] = px\n    if d.rank[px] == d.rank[py] { d.rank[px]++ }\n    return true\n}\n```\n\n### Production-применения\n- Kruskal MST в сетевом оборудовании\n- Счёт компонент связности в social graph\n- Обнаружение циклов при валидации зависимостей",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Чем Union-Find лучше DFS для подсчёта компонент?",
+        "answer": "DFS для каждого нового ребра требует пересчёта, DSU обрабатывает каждое ребро за O(α(n)). Когда граф строится онлайн (рёбра приходят по одному), DSU предпочтительнее: не нужно перезапускать DFS. Для статического графа DFS проще реализовать и даёт те же O(V+E)."
+      },
+      {
+        "question": "Что произойдёт без path compression?",
+        "answer": "Без path compression find() может деградировать до O(n) в случае вырожденного дерева — длинной цепочки. Union by rank ограничивает высоту O(log n), но не даёт O(α(n)). Комбинация обоих даёт обратную функцию Аккермана — практически константу для любых реальных данных."
+      }
+    ],
+    "tags": ["graphs", "union-find", "dsu"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни задачу LCS (Longest Common Subsequence) и задачу Edit Distance. Каковы их рекуррентности и сложность?",
+    "referenceAnswer": "LCS: dp[i][j] = dp[i-1][j-1]+1 если символы совпадают, иначе max(dp[i-1][j], dp[i][j-1]). Edit Distance: dp[i][j] = dp[i-1][j-1] если совпадают; иначе 1 + min(dp[i-1][j-1] замена, dp[i-1][j] удаление, dp[i][j-1] вставка). Обе: Time O(m*n), Space O(m*n) или O(n) при оптимизации.",
+    "explanation": "## LCS и Edit Distance: DP на строках\n\n### LCS — Longest Common Subsequence\n\n```java\npublic int lcs(String s1, String s2) {\n    int m = s1.length(), n = s2.length();\n    int[][] dp = new int[m+1][n+1];\n    for (int i = 1; i <= m; i++)\n        for (int j = 1; j <= n; j++)\n            dp[i][j] = s1.charAt(i-1) == s2.charAt(j-1)\n                ? dp[i-1][j-1] + 1\n                : Math.max(dp[i-1][j], dp[i][j-1]);\n    return dp[m][n];\n}\n// Time: O(m*n), Space: O(m*n) → можно O(n) двумя строками\n```\n\n### Edit Distance (Levenshtein)\n\n```java\npublic int minDistance(String w1, String w2) {\n    int m = w1.length(), n = w2.length();\n    int[] dp = new int[n+1]; // оптимизация до O(n)\n    for (int j = 0; j <= n; j++) dp[j] = j;\n    for (int i = 1; i <= m; i++) {\n        int prev = dp[0]; dp[0] = i;\n        for (int j = 1; j <= n; j++) {\n            int temp = dp[j];\n            dp[j] = w1.charAt(i-1) == w2.charAt(j-1)\n                ? prev\n                : 1 + Math.min(prev, Math.min(dp[j], dp[j-1]));\n            prev = temp;\n        }\n    }\n    return dp[n];\n}\n// Time: O(m*n), Space: O(n) — оптимизировано\n```\n\n### Различие LCS vs Edit Distance\n- LCS: подпоследовательность (элементы не обязаны быть рядом)\n- Edit Distance: минимальное число операций вставки/удаления/замены\n- Связь: EditDist(a,b) = m + n - 2*LCS(a,b) при только insert/delete",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как оптимизировать Edit Distance по памяти до O(n)?",
+        "answer": "Текущая строка dp[i] зависит только от dp[i-1]. Используем один массив dp[n+1], но нужно сохранять диагональный элемент (prev) до перезаписи. Пересчёт слева направо с temp-переменной для dp[i-1][j-1]. Итог: O(n) памяти без потери скорости."
+      },
+      {
+        "question": "Где Edit Distance применяется в production?",
+        "answer": "Spell-checking: Hunspell использует вариацию Edit Distance для предложения исправлений. Git diff: Longest Common Subsequence для построения патчей. DNA-alignment в биоинформатике: Smith-Waterman — вариация Edit Distance. В NLP: схожесть строк в fuzzy matching (ElasticSearch использует Damerau-Levenshtein)."
+      }
+    ],
+    "tags": ["dp", "strings", "lcs"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Какой подход даёт LIS (Longest Increasing Subsequence) за O(n log n)?",
+    "referenceAnswer": "Patience sorting с бинарным поиском: поддерживаем массив tails[], для каждого элемента бинарным поиском находим позицию для замены или расширения. Длина tails[] в конце — длина LIS.",
+    "explanation": "## LIS за O(n log n): Patience Sorting\n\n### Naive O(n²) vs Patience O(n log n)\n\n```java\n// O(n log n) — patience sorting\npublic int lengthOfLIS(int[] nums) {\n    List<Integer> tails = new ArrayList<>();\n    for (int num : nums) {\n        // бинарный поиск: первая позиция >= num\n        int lo = 0, hi = tails.size();\n        while (lo < hi) {\n            int mid = lo + (hi - lo) / 2;\n            if (tails.get(mid) < num) lo = mid + 1;\n            else hi = mid;\n        }\n        if (lo == tails.size()) tails.add(num); // расширяем\n        else tails.set(lo, num); // заменяем для оптимизации\n    }\n    return tails.size();\n}\n```\n\n```go\nfunc lengthOfLIS(nums []int) int {\n    tails := []int{}\n    for _, num := range nums {\n        pos := sort.SearchInts(tails, num)\n        if pos == len(tails) {\n            tails = append(tails, num)\n        } else {\n            tails[pos] = num\n        }\n    }\n    return len(tails)\n}\n// Time: O(n log n), Space: O(n)\n```\n\n### Почему tails не всегда является реальным LIS?\n\ntails хранит оптимальные «хвосты» подпоследовательностей каждой длины. Это не сам LIS, а структура для поиска его длины. Для восстановления самой последовательности нужен массив predecessors O(n) дополнительно.\n\n### Связанные задачи\n- Russian Doll Envelopes: сортировка + LIS\n- Maximum Sum Increasing Subsequence: DP O(n²)",
+    "options": [
+      { "id": "d1", "text": "DP с двойным циклом — O(n²)", "correct": false },
+      { "id": "d2", "text": "Patience sorting + бинарный поиск — O(n log n)", "correct": true },
+      { "id": "d3", "text": "Merge sort модификация — O(n log n)", "correct": false },
+      { "id": "d4", "text": "Segment tree — O(n log²n)", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как восстановить саму последовательность, а не только длину?",
+        "answer": "Поддерживаем массив parent[i] — индекс предыдущего элемента в LIS, и массив positions[] — какой индекс исходного массива стоит на каждой позиции в tails. После прохода идём назад от последнего элемента tails по parent[], восстанавливая последовательность. Дополнительная память O(n)."
+      },
+      {
+        "question": "Как LIS применяется в задаче Russian Doll Envelopes?",
+        "answer": "Конверты сортируем по ширине по возрастанию, при одинаковой ширине — по высоте по убыванию. Затем ищем LIS только по высоте. Сортировка по убыванию высоты при одинаковой ширине исключает использование двух конвертов одинаковой ширины в одной цепочке. Итог: O(n log n)."
+      }
+    ],
+    "tags": ["dp", "binary-search", "lis"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Опиши паттерн backtracking. Как он применяется для генерации перестановок и подмножеств? Как отсекать лишние ветки (pruning)?",
+    "referenceAnswer": "Backtracking: выбор → рекурсия → отмена выбора. Для перестановок: boolean[] used, добавляем каждый элемент по очереди. Для подмножеств: стартуем с индекса start, каждый следующий выбираем из [start..n]. Pruning: ранний выход при невозможности достичь цели (сумма превысила target, количество элементов исчерпано). Сложность определяется деревом рекурсии.",
+    "explanation": "## Backtracking: шаблон и оптимизация\n\n### Шаблон\n\n```java\nvoid backtrack(State state, List<Result> results) {\n    if (isGoal(state)) { results.add(copy(state)); return; }\n    for (Choice c : getChoices(state)) {\n        if (canPrune(c)) continue; // pruning\n        makeChoice(state, c);\n        backtrack(state, results);\n        undoChoice(state, c); // КЛЮЧЕВОЙ ШАГ\n    }\n}\n```\n\n### Перестановки — O(n! * n)\n\n```java\nvoid permute(int[] nums, boolean[] used, List<Integer> cur, List<List<Integer>> res) {\n    if (cur.size() == nums.length) { res.add(new ArrayList<>(cur)); return; }\n    for (int i = 0; i < nums.length; i++) {\n        if (used[i]) continue;\n        used[i] = true; cur.add(nums[i]);\n        permute(nums, used, cur, res);\n        cur.remove(cur.size()-1); used[i] = false;\n    }\n}\n```\n\n### Combination Sum с pruning — O(2^(t/min))\n\n```java\nvoid combinationSum(int[] cands, int target, int start,\n                    List<Integer> cur, List<List<Integer>> res) {\n    if (target == 0) { res.add(new ArrayList<>(cur)); return; }\n    for (int i = start; i < cands.length; i++) {\n        if (cands[i] > target) break; // PRUNING: отсортировано\n        cur.add(cands[i]);\n        combinationSum(cands, target - cands[i], i, cur, res);\n        cur.remove(cur.size()-1);\n    }\n}\n```\n\n### Виды pruning\n- Граничная проверка: сумма > target → break (если массив отсортирован)\n- Пропуск дублей: if (i > start && nums[i] == nums[i-1]) continue\n- Проверка валидности: N-Queens — valid(col, diag1, diag2)",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как избежать дублей при генерации подмножеств с повторяющимися элементами?",
+        "answer": "Сначала сортируем массив. В цикле добавляем проверку: if (i > start && nums[i] == nums[i-1]) continue. Это пропускает дублирующие ветки на одном уровне рекурсии — элемент с тем же значением может начать новую ветку только если он первый на данном уровне (i == start), что гарантирует уникальность подмножеств."
+      },
+      {
+        "question": "Как оценить сложность backtracking-алгоритма?",
+        "answer": "Строим дерево рекурсии: высота — длина решения, ветвление — число выборов на каждом уровне. Перестановки: n * (n-1) * ... * 1 = n! листьев, каждый лист требует O(n) для копирования → O(n! * n). Подмножества: каждый элемент включён или нет → 2^n листьев. Pruning уменьшает реальное дерево, но worst case остаётся."
+      }
+    ],
+    "tags": ["backtracking", "recursion"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "architect",
+    "type": "self",
+    "prompt": "STAR: расскажи о ситуации, когда тебе пришлось убедить команду или stakeholders принять технически верное, но непопулярное решение.",
+    "referenceAnswer": "Структура: Situation — конкретный контекст и в чём непопулярность. Task — твоя роль и цель. Action — как ты аргументировал: данные, прототип/PoC, альтернативы с trade-offs, поиск союзников, документирование ADR; что ты услышал от оппонентов и как отреагировал. Result — принятое решение, измеримый итог, что ты узнал о влиянии без авторитета. Ключевое: disagree and commit, data-driven убеждение, а не иерархия.",
+    "explanation": "## STAR: технически верное, но непопулярное решение\n\n### Что оценивает интервьюер\n\n- Умение влиять без формальных полномочий\n- Зрелость: слушать и не «выигрывать» спор, а приходить к лучшему решению\n- Data-driven подход к убеждению\n- Ownership: «disagree and commit» — даже если не согласен, выполнять принятое решение\n\n### Шаблон ответа\n\n```\nS: «В [компания], команда предпочитала REST для internal API\n    из-за простоты, но latency p99 была 250ms при цели 50ms.»\n\nT: «Я отвечал за backend-архитектуру нового критичного сервиса,\n    дедлайн запуска — 8 недель.»\n\nA: «Я не стал спорить на стендапе. Вместо этого:\n    1) Написал benchmark: gRPC vs REST для нашего payload —\n       gRPC дал 45ms vs 210ms p99.\n    2) Составил one-pager с trade-offs: кривая обучения,\n       tooling, debug complexity.\n    3) Нашёл союзника в SRE команде, который подтвердил\n       latency requirement критичным для SLA.\n    4) Провёл 30-минутное review с командой, предложил\n       2-недельный PoC на одном сервисе.\n    5) После PoC команда сама предложила перейти на gRPC.»\n\nR: «p99 latency упала с 210ms до 42ms. SLA выполнен.\n    Урок: PoC убеждает лучше слов — дай людям потрогать данные.»\n```\n\n### Антипаттерны\n\n| Ошибка | Правильно |\n|---|---|\n| «Я настоял потому что был прав» | «Мы вместе пришли к выводу через данные» |\n| Публичный спор | 1-on-1, потом общее review |\n| Нет альтернатив | Всегда 2-3 варианта с trade-offs |",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что делать, если после всех аргументов решение всё равно принято против твоего мнения?",
+        "answer": "«Disagree and commit» — принципиально важный паттерн для senior/architect. Чётко задокументируй своё несогласие (ADR, JIRA), предложи метрики, по которым через месяц оцените правильность решения, и затем полностью поддержи принятое решение в реализации. Это показывает зрелость: важен результат команды, а не личная победа."
+      },
+      {
+        "question": "Как убеждать stakeholders без технического бэкграунда?",
+        "answer": "Переводи технические аргументы в бизнес-метрики: не 'gRPC быстрее', а '210ms latency = 8% dropout rate по нашей аналитике = $X/месяц потерянной выручки'. Используй аналогии, избегай jargon. Покажи PoC с конкретными числами — бизнес понимает ROI и риски лучше технических деталей."
+      }
+    ],
+    "tags": ["behavioral", "star", "leadership", "influence"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какова сложность поиска в ширину (BFS) на графе с V вершинами и E рёбрами?",
+    "referenceAnswer": "O(V + E): каждая вершина добавляется в очередь один раз O(V), каждое ребро проверяется один раз при обработке инцидентной вершины O(E).",
+    "explanation": "## BFS: анализ сложности\n\n```java\npublic void bfs(Map<Integer, List<Integer>> graph, int start) {\n    Set<Integer> visited = new HashSet<>();\n    Queue<Integer> queue = new LinkedList<>();\n    queue.offer(start); visited.add(start);\n    while (!queue.isEmpty()) {\n        int node = queue.poll(); // каждый узел — ровно 1 раз → O(V)\n        for (int neighbor : graph.getOrDefault(node, List.of())) {\n            if (!visited.contains(neighbor)) { // каждое ребро — O(E) суммарно\n                visited.add(neighbor);\n                queue.offer(neighbor);\n            }\n        }\n    }\n}\n// Time: O(V + E), Space: O(V)\n```\n\n### BFS vs DFS\n\n| | BFS | DFS |\n|---|---|---|\n| Структура | Queue | Stack / рекурсия |\n| Кратчайший путь | Да (невзвешенный) | Нет |\n| Память | O(w) — ширина | O(h) — высота |\n| Применение | Shortest path, level order | Topological sort, cycle detect |\n\n### Когда BFS лучше DFS?\n- Кратчайший путь в невзвешенном графе\n- Поиск ближайшего соседа с условием\n- Level-order traversal дерева\n- Многоисточниковый BFS (01-BFS, Rotten Oranges)",
+    "options": [
+      { "id": "e1", "text": "O(V²)", "correct": false },
+      { "id": "e2", "text": "O(V + E)", "correct": true },
+      { "id": "e3", "text": "O(E log V)", "correct": false },
+      { "id": "e4", "text": "O(V * E)", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как BFS находит кратчайший путь в невзвешенном графе?",
+        "answer": "BFS обходит вершины уровень за уровнем: сначала все на расстоянии 1, потом 2 и т.д. Первый раз когда мы достигаем вершины, путь до неё гарантированно кратчайший — мы не могли достичь её через более короткий путь, не посетив её раньше. Это свойство уровневого обхода, которого нет у DFS."
+      },
+      {
+        "question": "Что такое 0-1 BFS и когда он применяется?",
+        "answer": "0-1 BFS: граф с весами 0 или 1. Вместо обычной очереди используем deque: рёбра веса 0 добавляем в начало, веса 1 — в конец. Это даёт O(V+E) вместо O(E log V) у Дейкстры при том же результате. Применяется в задачах на сетках, где некоторые ходы 'бесплатны'."
+      }
+    ],
+    "tags": ["graphs", "bfs", "complexity"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как подходить к проектированию алгоритмического решения на system design интервью? Что отличает architect-уровень от senior?",
+    "referenceAnswer": "Senior решает задачу правильно — оптимальный алгоритм, корректный код, анализ сложности. Architect дополнительно: масштабируемость (как поведётся при 10x данных), distributed сценарии (шардирование, eventual consistency), observability (метрики, трейсы), failure modes (что если нода падает), trade-offs между latency/consistency/throughput, документирование решений (ADR). Architect обсуждает 'почему это решение лучше в нашем контексте', а не просто 'это O(n log n)'.",
+    "explanation": "## Architect vs Senior: алгоритмы на интервью\n\n### Senior checklist\n\n```\n✓ Clarify constraints — размер данных, edge cases\n✓ Optimal algorithm — не только O(n²) but O(n log n) / O(n)\n✓ Clean code — понятные имена, структура\n✓ Time + Space complexity — оба аспекта\n✓ Test — dry run на примерах\n```\n\n### Architect добавляет\n\n```\n✓ Scalability — «при 100M записей нужно шардирование по ключу X\"\n✓ Distribution — «если single-node не хватает, переходим на\n               distributed sort (MapReduce / Spark)»\n✓ Failure resilience — «если нода падает на шаге 3, мы...»\n✓ Observability — «добавлю метрики: latency histogram, error rate»\n✓ Build vs Buy — «Redis sorted set решит K-th largest stream\n               без написания custom heap\"\n✓ ADR — «моё решение: X вместо Y, потому что trade-offs: ...\"\n```\n\n### Пример вопроса: Design Top-K System\n\n| Аспект | Senior | Architect |\n|---|---|---|\n| Алгоритм | Min-heap O(n log k) | + MapReduce, Approximate (Count-Min) |\n| Хранение | In-memory | + Redis sorted set, Cassandra |\n| Масштаб | Один поток | + Sharding по user_id, merge phase |\n| Надёжность | Не обсуждает | + Checkpoint, idempotency |\n\n### Approximate алгоритмы для scale\n- **Count-Min Sketch**: подсчёт частоты за O(1) с погрешностью ε\n- **HyperLogLog**: оценка кардинальности за O(1) памяти\n- **Bloom Filter**: проверка принадлежности с false positive",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Когда оправдано использование approximate алгоритмов в production?",
+        "answer": "Approximate алгоритмы оправданы когда: (1) точный подсчёт требует слишком много памяти (Count-Min vs точная частота в потоке), (2) задержка точного ответа неприемлема (HyperLogLog для unique visitors), (3) погрешность в пределах бизнес-требований (топ-1000 из миллиарда с точностью 99%). Всегда документируй погрешность и обосновывай её приемлемость."
+      },
+      {
+        "question": "Как обсуждать failure modes алгоритмического решения на интервью?",
+        "answer": "Для каждого критического шага спроси: «что если здесь произойдёт сбой?». Checkpoint: сохраняем прогресс переодически. Idempotency: повторный запуск не портит данные. Circuit breaker: если зависимость недоступна — fallback. Для distributed sort: если воркер упал — переназначаем его партицию. Это показывает production thinking."
+      }
+    ],
+    "tags": ["system-design", "architecture", "behavioral"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "В чём ключевое отличие quicksort от mergesort по практическому применению?",
+    "referenceAnswer": "Quicksort in-place O(1) дополнительной памяти, average O(n log n) но worst O(n²); нестабильный. Mergesort стабильный, гарантирует O(n log n), но требует O(n) памяти. Arrays.sort в Java использует DualPivot QuickSort для примитивов и TimSort (mergesort + insertion) для объектов.",
+    "explanation": "## QuickSort vs MergeSort: практический выбор\n\n### QuickSort\n\n```java\nvoid quickSort(int[] a, int lo, int hi) {\n    if (lo >= hi) return;\n    int p = partition(a, lo, hi); // Lomuto или Hoare\n    quickSort(a, lo, p - 1);\n    quickSort(a, p + 1, hi);\n}\n// Average: O(n log n), Worst: O(n²) — отсортированный input + плохой pivot\n// Space: O(log n) стек рекурсии\n// НЕ стабилен\n```\n\n### MergeSort\n\n```java\nvoid mergeSort(int[] a, int lo, int hi) {\n    if (lo >= hi) return;\n    int mid = lo + (hi - lo) / 2;\n    mergeSort(a, lo, mid);\n    mergeSort(a, mid + 1, hi);\n    merge(a, lo, mid, hi);\n}\n// Always: O(n log n)\n// Space: O(n) — временный массив для слияния\n// Стабилен\n```\n\n### Когда что выбирать\n\n| Критерий | QuickSort | MergeSort |\n|---|---|---|\n| Память | O(log n) | O(n) |\n| Стабильность | Нет | Да |\n| Worst case | O(n²) | O(n log n) |\n| Cache friendliness | Лучше | Хуже (random access) |\n| Java primitives | DualPivot QS | — |\n| Java objects | — | TimSort |\n| External sort | Нет | Да (merge K файлов) |",
+    "options": [
+      { "id": "f1", "text": "QuickSort всегда быстрее MergeSort", "correct": false },
+      { "id": "f2", "text": "QuickSort in-place и быстрее на практике, но нестабилен и имеет O(n²) worst case", "correct": true },
+      { "id": "f3", "text": "MergeSort использует O(1) памяти", "correct": false },
+      { "id": "f4", "text": "QuickSort стабильный, MergeSort нет", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что такое TimSort и почему Java использует его для объектов?",
+        "answer": "TimSort — гибрид MergeSort + InsertionSort. Находит уже отсортированные «runs» в реальных данных и сливает их. Стабилен, что критично для объектов (сохраняет порядок равных элементов). На практических данных (частично отсортированных) работает значительно быстрее чистого MergeSort. Worst case O(n log n), best case O(n)."
+      },
+      {
+        "question": "Как избежать O(n²) worst case у QuickSort?",
+        "answer": "Три подхода: (1) Random pivot — shuffle массива или выбор случайного pivot снижает вероятность O(n²) до пренебрежимо малой. (2) Median of three — pivot = медиана first/middle/last. (3) Introselect/Introsort — fallback на heapsort если глубина рекурсии превышает 2*log(n). Java DualPivot Quicksort использует два pivot-а, что уменьшает число сравнений."
+      }
+    ],
+    "tags": ["sorting", "quicksort", "mergesort"]
+  }
+]

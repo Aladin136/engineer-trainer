@@ -55,8 +55,10 @@ func (s *Server) ListQuestions(c *gin.Context) {
 	var qs []models.Question
 	q := s.DB.Where("direction_slug = ?", slug)
 	if mode == "quiz" {
-		q = q.Order("random()")
+		// экзамен: случайные 10 вопросов на сессию
+		q = q.Order("random()").Limit(10)
 	} else {
+		// обучение: весь банк направления по порядку
 		q = q.Order("level asc, created_at asc")
 	}
 	q.Find(&qs)

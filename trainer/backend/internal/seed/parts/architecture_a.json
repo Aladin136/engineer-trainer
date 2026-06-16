@@ -1,0 +1,312 @@
+[
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой алгоритм шардирования минимизирует количество перемещаемых данных при добавлении нового узла?",
+    "referenceAnswer": "Consistent hashing: узлы и ключи размещены на кольце, при добавлении узла перемещается только 1/N данных. Hash partitioning требует resharding всех ключей.",
+    "explanation": "## Consistent Hashing vs другие стратегии шардирования\n\n**Hash partitioning** (`shard = hash(key) % N`): при изменении N необходимо перераспределить большинство ключей — дорогостоящая операция.\n\n**Consistent hashing**: и узлы, и ключи отображаются на точки кольца (0..2^32). Ключ принадлежит ближайшему узлу по часовой стрелке. При добавлении нового узла он «перехватывает» только ключи между собой и предыдущим узлом — в среднем 1/N данных.\n\n**Проблема**: неравномерное распределение при малом числе узлов. **Решение**: виртуальные узлы (vnodes) — каждый физический узел имеет N точек на кольце (Cassandra: 256 vnodes по умолчанию).\n\n**Сравнение:**\n\n| Стратегия | Resharding при добавлении узла | Range queries |\n|---|---|---|\n| Hash % N | O(N) | Неэффективны |\n| Consistent hashing | O(1/N) | Неэффективны |\n| Range partitioning | Зависит от split | Эффективны |\n| Directory-based | Нет resharding | Гибко |\n\n**Применения**: Cassandra, DynamoDB, Amazon Dynamo, CDN (load balancing).",
+    "options": [
+      { "id": "a1", "text": "Hash partitioning (hash % N)", "correct": false },
+      { "id": "a2", "text": "Consistent hashing", "correct": true },
+      { "id": "a3", "text": "Range partitioning", "correct": false },
+      { "id": "a4", "text": "Directory-based partitioning", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что такое виртуальные узлы (vnodes) и зачем они нужны?",
+        "answer": "Vnodes — это множество точек на кольце consistent hashing, соответствующих одному физическому узлу. Без них при малом числе узлов распределение неравномерно: одни сегменты кольца больше, другие меньше. С 256 vnodes на узел распределение данных и нагрузки выравнивается статистически. Кроме того, vnodes упрощают rebalancing: при добавлении узла он берёт vnodes из многих существующих узлов, а не только от одного соседа."
+      },
+      {
+        "question": "Как решить cross-shard запросы при consistent hashing?",
+        "answer": "Несколько подходов: scatter-gather — запрос рассылается на все shards, результаты мёрджатся на координаторе (дорого, но универсально). Денормализация — дублировать данные, чтобы избежать cross-shard join. Выбор partition key таким образом, чтобы связанные данные попадали на один shard (co-location). Например, в многопользовательском приложении шардировать по user_id — все данные одного пользователя на одном shard."
+      }
+    ],
+    "tags": ["sharding", "scalability", "distributed"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясните PACELC-модель. Как она помогает принимать архитектурные решения по сравнению с CAP?",
+    "referenceAnswer": "PACELC (Abadi, 2012) расширяет CAP: при Partition — выбор между Availability и Consistency (как CAP); Else (в нормальном режиме) — выбор между Latency и Consistency. Это важно потому, что даже без network partition синхронная репликация (strong consistency) увеличивает latency. Например, DynamoDB — AP/EL (высокая доступность, низкая latency, eventual consistency); Spanner — CP/EC (строгая консистентность, выше latency). PACELC помогает выбрать хранилище не только по поведению при сбоях, но и в нормальном режиме работы.",
+    "explanation": "## PACELC: расширение CAP-теоремы\n\nCAP описывает только поведение при network partition, что происходит относительно редко. PACELC (Daniel Abadi, 2012) добавляет: **что происходит в нормальной работе?**\n\n**Формула:** `P → (A vs C) / E → (L vs C)`\n\n| Система | При partition | Без partition |\n|---|---|---|\n| DynamoDB (default) | AP | EL (быстро, eventual) |\n| Spanner | CP | EC (медленнее, строго) |\n| Cassandra | AP | EL (tunable) |\n| MySQL sync replica | CP | EC |\n| Riak | AP | EL |\n\n**Практическое применение:**\n- Счётчик просмотров (допускает stale) → AP/EL\n- Финансовый баланс (не допускает stale) → CP/EC\n- Профиль пользователя → AP/EL с read-your-writes\n\n**Ограничение CAP**: бинарная модель. PACELC показывает, что trade-off latency vs consistency актуален постоянно, не только при сбоях. Это делает PACELC более практичным инструментом при выборе СУБД под конкретный домен.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как DynamoDB Strongly Consistent Reads меняет его PACELC-позицию?",
+        "answer": "При Strongly Consistent Reads DynamoDB читает с leader-ноды (не с реплики), гарантируя линеаризуемость. Это переводит конкретную операцию в EC (Else Consistency), но с более высокой latency и стоимостью (~2x). По умолчанию DynamoDB — EL, а Strongly Consistent Reads — опциональная EC-операция. Это пример 'tunable consistency', где клиент выбирает позицию на спектре per-request."
+      },
+      {
+        "question": "Какой trade-off делает Cassandra при использовании QUORUM consistency?",
+        "answer": "Cassandra с QUORUM читает и пишет на большинстве реплик (N/2+1). Это переводит систему в EC (Else Consistency) — строже eventual, но с более высокой latency чем ONE (чтение с одной реплики). При partition QUORUM всё ещё может быть недоступен (если minority partition). Tunable consistency позволяет per-запрос выбрать ONE/QUORUM/ALL — гибкость редкая для distributed БД."
+      }
+    ],
+    "tags": ["cap", "pacelc", "consistency", "distributed"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Спроектируйте систему новостной ленты (Feed) для социальной сети с 500M DAU. Как выбирать между Push и Pull подходами к formirovaniju ленты?",
+    "referenceAnswer": "Два подхода: Push (fanout on write) — при публикации пост рассылается во все feed-кэши follower-ов; быстрое чтение, но write amplification для celebrity с 10M подписчиков. Pull (fanout on read) — при запросе ленты агрегируем посты от всех following; нет amplification, но медленное чтение (N запросов). Рекомендуется гибрид: обычные пользователи (< 1000 follower) — Push; celebrity — Pull при чтении, мёрдж при отображении. Feed хранится в Redis Sorted Set (score = timestamp). Pagination через cursor (не offset). Ранжирование — ML pipeline.",
+    "explanation": "## Система новостной ленты: архитектурные решения\n\n**Оценка нагрузки (500M DAU):**\n- Write QPS: 500M × 0.1 post/day / 86400 ≈ 580 writes/s\n- Read QPS: 500M × 5 feed reads/day / 86400 ≈ 29K, peak 100K\n- Соотношение read:write ≈ 50:1 → оптимизируем чтение\n\n**Push (Fanout on Write):**\n```\nPost published → Fanout Service → Redis feed:{user_id} для каждого follower\n```\n- Плюс: чтение O(1) — достать из кэша\n- Минус: celebrity с 10M follower → 10M Redis write при одном посте\n\n**Pull (Fanout on Read):**\n```\nFeed request → fetch posts from all following → merge/sort\n```\n- Плюс: нет write amplification\n- Минус: latency читать N источников (N = число following)\n\n**Гибридный (оптимальный):**\n- Обычные пользователи (<1K follower) → Push\n- Celebrity (>1K follower или по флагу) → Pull при чтении\n- При чтении: `feed = redis_feed + pull_from_celebrities → merge`\n\n**Feed Storage**: Redis Sorted Set `ZADD feed:{uid} {ts} {post_id}`, хранить ~1000 последних.\n\n**Pagination**: cursor-based через last post timestamp — стабильно при вставке новых постов.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как хранить посты и как обеспечить их fast lookup?",
+        "answer": "Посты хранятся в шардированной PostgreSQL или Cassandra по post_id (или user_id). Feed в Redis Sorted Set хранит только post_id — при чтении ленты батчем запрашиваем MGET из кэша постов. Горячие посты кешируются в Redis отдельно. Cassandra оптимальна для постов: `partition_key = user_id`, `clustering_key = post_id (time-based)` — эффективный range scan по пользователю."
+      },
+      {
+        "question": "Как реализовать ranked (algorithmic) feed вместо хронологического?",
+        "answer": "ML-pipeline рассчитывает score каждого поста для каждого пользователя с учётом: freshness, engagement rate, relationship strength, user preferences. Оффлайн модель периодически (или real-time через feature store) обновляет scores. В Redis Sorted Set score = ranking_score вместо timestamp. Проблема: при изменении модели нужно пересчитать scores для всех кэшей — дорогостоящая операция. Решение: хранить raw posts, пересчитывать ранжирование при чтении (с кэшированием результата)."
+      }
+    ],
+    "tags": ["system-design", "feed", "scalability", "caching"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой паттерн управления секретами позволяет избежать долгоживущих учётных данных базы данных, генерируя их по запросу с ограниченным TTL?",
+    "referenceAnswer": "Dynamic secrets в HashiCorp Vault: сервис запрашивает у Vault credentials для БД, Vault генерирует их в реальном времени с TTL (например, 1 час). После истечения TTL credentials автоматически отзываются — утечка не критична.",
+    "explanation": "## Secrets Management: Dynamic Secrets\n\n**Проблема статических секретов:**\n- Hardcode в коде → попадают в git history навсегда\n- .env файлы → риск утечки через логи, `ps aux`, `/proc`\n- Долгоживущие DB passwords → при утечке компрометация на долгий срок\n\n**Dynamic Secrets (HashiCorp Vault):**\n```\nСервис → Vault (запрос credentials) \n       → Vault → DB (CREATE USER tmp_svc_abc123 WITH PASSWORD '...')\n       → Vault → возвращает credentials + TTL=1h\n\n[через 1 час] Vault → DB (DROP USER tmp_svc_abc123)\n```\n\n**Преимущества:**\n- Каждый сервис получает уникальные credentials\n- TTL = автоматическая ротация\n- Audit log: кто и когда запрашивал секрет\n- Утечка = credentials истекут сами\n\n**Альтернативы:**\n- AWS Secrets Manager: автоматическая ротация RDS passwords через Lambda\n- External Secrets Operator (K8s): синхронизирует секреты из Vault/AWS SM в K8s Secrets\n- Sealed Secrets (Bitnami): зашифрованные секреты в git\n\n**Антипаттерн:** K8s Secrets без шифрования — base64 ≠ шифрование, читается через etcd.",
+    "options": [
+      { "id": "b1", "text": "Kubernetes Secrets с base64 кодированием", "correct": false },
+      { "id": "b2", "text": "HashiCorp Vault Dynamic Secrets", "correct": true },
+      { "id": "b3", "text": "Environment variables в Pod spec", "correct": false },
+      { "id": "b4", "text": "Sealed Secrets (Bitnami)", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как организовать zero-downtime ротацию DB credentials?",
+        "answer": "Стратегия: 1) Создать новые credentials параллельно со старыми. 2) Обновить секрет в Vault/AWS SM. 3) Rolling restart подов — новые инстансы используют новые credentials, старые ещё работают со старыми. 4) Как только все поды перезапустились — отозвать старые credentials. 5) Verify всё работает. Vault DB plugin делает это автоматически через lease renewal и graceful rotation."
+      },
+      {
+        "question": "Чем опасно хранение секретов в environment variables?",
+        "answer": "Env variables видны через `ps aux e` (на Linux без защиты), в `/proc/{pid}/environ`, в crash dumps, в логах (если приложение логирует окружение при старте). В K8s env vars из Secrets хранятся в etcd незашифрованными (без encryption at rest). Кроме того, env vars наследуются child-процессами — любой subprocess имеет доступ. Правильный подход: монтировать секреты как volumes (tmpfs) или использовать secrets SDK с in-memory хранением."
+      }
+    ],
+    "tags": ["security", "secrets", "vault"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Объясните паттерн Event Sourcing. Когда он оправдан, а когда является избыточным усложнением?",
+    "referenceAnswer": "Event Sourcing — хранение состояния как последовательности событий (OrderCreated, ItemAdded, OrderConfirmed), а не текущего snapshot. Текущее состояние = replay всех событий. Оправдан при: полный audit trail обязателен (финансы, compliance), нужны temporal queries («каким был счёт вчера?»), сложная бизнес-логика с множеством переходов состояний, нужна возможность replay для новых проекций. Избыточен при: простой CRUD без аудит-требований, маленькие команды без опыта, нет необходимости в историческом анализе. Обычно применяется с CQRS: write side — события, read side — оптимизированные проекции.",
+    "explanation": "## Event Sourcing: когда применять\n\n**Принцип:**\n```\nОбычный подход: orders table {id, status, total, ...} — текущее состояние\nEvent Sourcing: events [{OrderCreated}, {ItemAdded, qty=2}, {Discounted, 10%}, {Confirmed}]\n```\nТекущее состояние = `events.fold(initialState, applyEvent)`\n\n**Snapshot pattern**: чтобы не replaying тысячи событий, периодически сохраняем snapshot. `currentState = latestSnapshot + events_after_snapshot`\n\n**Плюсы Event Sourcing:**\n- Полный audit log «из коробки» — не нужен отдельный audit trail\n- Temporal queries: состояние на любой момент времени\n- Debug через replay: воспроизвести баг в production\n- Новые read модели: переиграть события, построить новую проекцию\n\n**Минусы:**\n- Query текущего состояния = rebuild (без read model нельзя сделать `SELECT balance FROM accounts`)\n- Schema evolution: нельзя изменить структуру прошлых событий — нужен versioning\n- Объём данных: события хранятся вечно\n- Сложность: нетривиален для команды без опыта\n\n**Когда НЕ нужен:** CRUD без аудита, простые формы, read-heavy без необходимости истории.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как делать schema evolution событий в Event Sourcing?",
+        "answer": "Несколько стратегий: Upcasting — при чтении старых событий трансформировать их к новой схеме (в коде, не в хранилище). Версионирование событий: `OrderCreatedV1`, `OrderCreatedV2` — обработчики для каждой версии. Weak schema (JSON/Avro с опциональными полями) — новые поля опциональны, старые события читаются без них. Главное правило: события — это факты прошлого, их нельзя изменять задним числом, только трансформировать при чтении."
+      },
+      {
+        "question": "Зачем CQRS почти всегда используется вместе с Event Sourcing?",
+        "answer": "Event Sourcing неудобен для queries: чтобы найти все заказы с суммой > 1000, нужно replay всех событий для всех заказов. CQRS решает это разделением write model (команды → агрегаты → события) и read model (проекции — денормализованные таблицы, оптимизированные для конкретных запросов). События автоматически обновляют проекции через event handlers. Результат: write side — строгая бизнес-логика; read side — быстрые SQL-запросы к денормализованным таблицам."
+      }
+    ],
+    "tags": ["event-sourcing", "cqrs", "consistency"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой алгоритм rate limiting позволяет краткосрочные всплески (burst) трафика выше базовой скорости?",
+    "referenceAnswer": "Token Bucket: ведро наполняется токенами с постоянной скоростью (rate), каждый запрос потребляет токен. При пустом ведре — reject. Burst допустим до размера ведра (capacity). Leaky Bucket сглаживает трафик — никакого burst.",
+    "explanation": "## Алгоритмы Rate Limiting\n\n**Token Bucket:**\n```\nТокены добавляются: rate = 10 req/s\nCapacity (размер ведра) = 50 токенов\n→ За 5 с простоя накопилось 50 токенов\n→ Burst из 50 запросов подряд — допустим!\n```\n- Позволяет burst до `capacity` токенов\n- AWS API Gateway, Stripe используют Token Bucket\n\n**Leaky Bucket:**\n```\nЗапросы → очередь → обработка с фиксированной скоростью (утечка)\nПри overflow очереди → reject\n```\n- Сглаживает трафик до постоянной скорости — никакого burst\n- Плюс: стабильный outgoing rate; минус: latency при burst\n\n**Fixed Window Counter**: burst на стыке окон (1999 req за 2 сек при limit=1000/мин).\n\n**Sliding Window Counter**: аппроксимация, устраняет boundary spike.\n\n**Выбор:**\n\n| Алгоритм | Burst | Сложность | Память |\n|---|---|---|---|\n| Token Bucket | ✅ да | Средняя | Низкая |\n| Leaky Bucket | ❌ нет | Средняя | Средняя |\n| Fixed Window | ⚠️ на границе | Низкая | Низкая |\n| Sliding Window | ❌ нет | Средняя | Низкая |",
+    "options": [
+      { "id": "c1", "text": "Leaky Bucket", "correct": false },
+      { "id": "c2", "text": "Fixed Window Counter", "correct": false },
+      { "id": "c3", "text": "Token Bucket", "correct": true },
+      { "id": "c4", "text": "Sliding Window Log", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как реализовать distributed rate limiting с Redis?",
+        "answer": "Lua-скрипт в Redis атомарно реализует Token Bucket: хранит `{tokens, last_time}` в HASH, при каждом запросе вычисляет накопленные токены (delta_time × rate), вычитает requested, сохраняет и возвращает результат. Lua гарантирует атомарность без отдельного лока. Для Sliding Window: `INCR rl:{user}:{window}; EXPIRE rl:{user}:{window} {window_size}`. Redis Cluster шардирует по user_id для горизонтального масштабирования. При недоступности Redis: fail-open (допустить запрос) с алертом."
+      },
+      {
+        "question": "Как правильно сообщить клиенту о rate limit?",
+        "answer": "HTTP 429 Too Many Requests с заголовками: `X-RateLimit-Limit: 100` (максимум), `X-RateLimit-Remaining: 0` (осталось), `X-RateLimit-Reset: 1699200000` (Unix timestamp сброса), `Retry-After: 30` (секунд до повтора). Эти заголовки стандартизированы в RFC 6585 и позволяют клиенту автоматически применить backoff. Важно: не возвращать 503 (это означает сбой сервера) — именно 429 сигнализирует о намеренном throttling."
+      }
+    ],
+    "tags": ["rate-limiting", "resilience", "scalability"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Объясните Zero Trust Architecture. Как она меняет подход к безопасности по сравнению с традиционной моделью периметра?",
+    "referenceAnswer": "Традиционная модель: периметр (firewall) — внутри безопасно, снаружи нет. Zero Trust: «Never trust, always verify» — любой запрос (даже внутренний) должен быть аутентифицирован и авторизован. Ключевые принципы: mTLS между сервисами (service mesh), JWT/OAuth2 для каждого внутреннего API-вызова, минимальные привилегии (least privilege), microsegmentation сети, непрерывная верификация (не одноразовая при входе). Реализуется через service mesh (Istio), identity-aware proxy, SPIFFE/SPIRE для workload identity.",
+    "explanation": "## Zero Trust Architecture\n\n**Традиционная модель (Castle & Moat):**\n```\n[Internet] → [Firewall] → [Internal Network: все доверяют друг другу]\n```\nПроблема: при компрометации одного внутреннего сервиса — lateral movement по всей сети.\n\n**Zero Trust: «Never trust, always verify»**\n```\nЛюбой запрос (внешний и внутренний) проходит:\n1. Аутентификацию (кто ты?)\n2. Авторизацию (что тебе разрешено?)\n3. Проверку устройства/контекста\n```\n\n**Ключевые компоненты:**\n- **mTLS** (mutual TLS): каждый сервис имеет сертификат; сервисы взаимно проверяют identity. Service mesh (Istio) автоматизирует ротацию сертификатов.\n- **SPIFFE/SPIRE**: стандарт для workload identity — выдаёт SVID (SPIFFE Verifiable Identity Document) каждому workload, не зависит от IP.\n- **JWT на каждый вызов**: даже внутренние API требуют Bearer token.\n- **Microsegmentation**: сетевые политики (K8s NetworkPolicy) — сервис A может общаться только с B и C.\n- **Least Privilege**: IAM роли с минимальными правами, per-service secrets.\n\n**Реализация в K8s**: Istio/Linkerd (mTLS, authz policies) + OPA/Gatekeeper (policy enforcement).",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как mTLS отличается от обычного TLS?",
+        "answer": "Обычный TLS: клиент проверяет сертификат сервера (односторонняя аутентификация). mTLS (mutual TLS): сервер также проверяет сертификат клиента — взаимная аутентификация. В service mesh каждый сервис-pod получает сертификат от CA (Istio Citadel/cert-manager). При запросе между сервисами оба Envoy sidecar проверяют сертификаты друг друга. Результат: даже если злоумышленник получит доступ к внутренней сети, он не сможет общаться с сервисами без валидного сертификата."
+      },
+      {
+        "question": "Как обеспечить least privilege для микросервисов в AWS?",
+        "answer": "IAM Roles for Service Accounts (IRSA) в EKS: K8s ServiceAccount связывается с IAM Role через OIDC federation. Pod получает временные credentials через instance metadata. Каждый сервис имеет отдельную IAM Role с минимально необходимыми разрешениями (например, только read доступ к конкретному S3 bucket или только запись в конкретную SQS queue). Audit через CloudTrail. Принцип: если сервис payment не должен читать S3 bucket с ML-моделями — у него не должно быть прав."
+      }
+    ],
+    "tags": ["security", "zero-trust", "mtls"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Что такое SLI, SLO, SLA и Error Budget? Как они связаны и как использовать Error Budget на практике?",
+    "referenceAnswer": "SLI (Service Level Indicator) — измеримая метрика: availability, p99 latency, error rate. SLO — целевое значение SLI: availability ≥ 99.9%. SLA — договор с клиентом: SLO + последствия нарушения (refund). Error Budget = 1 - SLO: для 99.9% SLO — 43.8 мин/мес допустимого downtime. Практика: если error budget исчерпан — команда переключается с фич на reliability. Если много остатка — можно рискнуть с деплоем. Error budget политика балансирует скорость разработки и надёжность.",
+    "explanation": "## SLI / SLO / SLA / Error Budget\n\n**Иерархия:**\n```\nSLA (контракт) → SLO (цель) → SLI (метрика)\n```\n\n**SLI** — что измеряем:\n- Availability: `success_requests / total_requests × 100%`\n- Latency: p50/p95/p99\n- Error rate: `5xx / total × 100%`\n- Throughput: RPS\n\n**Почему p99, а не average?** Average скрывает хвост: при среднем 50 мс и p99 = 2с — 1% пользователей (при 100K RPS = 1000 чел/сек) видят очень медленный сервис.\n\n**SLO** — цель, например: `availability ≥ 99.9%, p99 latency < 500ms`\n\n**Error Budget:**\n```\nError Budget = 1 - SLO\nДля 99.9% → бюджет = 0.1% = 43.8 мин/мес\n```\n\n**Использование на практике (Google SRE):**\n- Budget > 0 → можно деплоить, экспериментировать\n- Budget исчерпан → freeze feature releases, focus on reliability\n- Команда сама мотивирована поддерживать надёжность\n\n**Инструменты**: Prometheus + alerting on burn rate (не просто threshold, а скорость расходования бюджета).",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как выставить SLO для новой системы без исторических данных?",
+        "answer": "Несколько подходов: начать с консервативного SLO (99.5%), затем ужесточать по мере накопления данных. Спросить пользователей — какой downtime они заметят / примут. Benchmark аналогичных систем в индустрии. Провести chaos engineering и узнать реальные failure modes. Важно: SLO должен быть чуть ниже реальных возможностей системы — чтобы было пространство для Error Budget. SLO = 100% — неправильно, это делает любое плановое обслуживание нарушением."
+      },
+      {
+        "question": "Что такое Burn Rate Alert и почему он лучше порогового алерта?",
+        "answer": "Burn rate = скорость расходования error budget. Если SLO = 99.9% (бюджет 43.8 мин/мес) и текущий error rate даёт burn rate 2x — бюджет кончится за половину месяца. Burn rate alert: сигналит при burn rate > N, что позволяет реагировать до исчерпания бюджета. Пороговый алерт на error rate срабатывает при каждой ошибке, создавая alert fatigue. Multi-window burn rate (Google: fast burn 2% за 1ч или 5% за 6ч) балансирует между чувствительностью и частотой ложных срабатываний."
+      }
+    ],
+    "tags": ["reliability", "slo", "sla", "sre"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "В чём ключевое отличие хореографии (choreography) от оркестрации (orchestration) в паттерне Saga?",
+    "referenceAnswer": "Хореография: нет центрального координатора, каждый сервис реагирует на события самостоятельно — loose coupling, но логика размазана. Оркестрация: центральный Saga Orchestrator управляет всем процессом — явный flow, проще мониторить, но orchestrator становится точкой связности.",
+    "explanation": "## Saga: Choreography vs Orchestration\n\n**Choreography (хореография):**\n```\nOrderService → [OrderCreated] → PaymentService\nPaymentService → [PaymentDone] → InventoryService  \nPaymentService → [PaymentFailed] → OrderService (compensate)\n```\n- Каждый сервис знает только о своих событиях\n- Нет центрального координатора\n- Плюс: loose coupling, нет SPOF, легко добавить нового участника\n- Минус: «где бизнес-логика?» — размазана по сервисам; тяжело отладить; риск циклических зависимостей\n\n**Orchestration (оркестрация):**\n```\nSagaOrchestrator:\n  1. charge(payment) ✓\n  2. reserve(inventory) ✗ → fail\n  3. refund(payment)  ← compensate\n  4. cancel(order)\n```\n- Центральный координатор (state machine)\n- Плюс: явный flow, легко мониторить состояние, проще debug\n- Минус: orchestrator = central coupling, риск God Object\n\n**Инструменты**:\n- Choreography → Kafka topics, event-driven\n- Orchestration → Temporal.io, Conductor, AWS Step Functions\n\n**Выбор**: при простых линейных flow → orchestration понятнее. При сложной мешанине событий между многими сервисами → choreography (с явным event catalog).",
+    "options": [
+      { "id": "d1", "text": "Хореография быстрее из-за отсутствия сети между сервисами", "correct": false },
+      { "id": "d2", "text": "В хореографии нет центрального координатора — сервисы реагируют на события самостоятельно; в оркестрации центральный компонент управляет потоком", "correct": true },
+      { "id": "d3", "text": "Оркестрация использует 2PC, хореография — Saga", "correct": false },
+      { "id": "d4", "text": "Хореография требует общей базы данных между сервисами", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как Temporal.io реализует Saga Orchestration?",
+        "answer": "Temporal — это workflow engine с durable execution: код workflow (на Java/Go/Python) записывается как обычный код с await, но Temporal персистирует каждый шаг в event history. При падении worker-процесса — workflow автоматически возобновляется с последнего персистированного состояния. Компенсации реализуются через try/catch в workflow коде. Temporal гарантирует at-least-once выполнение каждого activity — activities должны быть idempotent. Преимущество: бизнес-логика читаема как обычный код, а не state machine в YAML."
+      },
+      {
+        "question": "Что делать если compensating transaction тоже падает?",
+        "answer": "Это один из самых сложных случаев в distributed системах. Стратегии: 1) Retry с exponential backoff — большинство transient failures решаются повтором. Compensating transactions должны быть idempotent. 2) Dead Letter Queue + алерт — передать в ручную обработку (особенно для финансовых операций). 3) Sagas с forward recovery — вместо отката попробовать завершить транзакцию альтернативным путём. 4) Pivot transaction concept — определить точку невозврата; до неё — компенсация; после — только forward recovery."
+      }
+    ],
+    "tags": ["saga", "choreography", "orchestration", "microservices"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясните Hexagonal Architecture (Ports & Adapters). Как она помогает при разработке микросервисов?",
+    "referenceAnswer": "Hexagonal Architecture (Alistair Cockburn) разделяет приложение на три зоны: Domain (бизнес-логика, не зависит ни от чего), Ports (интерфейсы — inbound ports/use cases и outbound ports/repositories), Adapters (реализации портов: HTTP controller, Kafka consumer, PostgreSQL repository). Зависимости направлены только внутрь — domain не знает о Spring, Kafka или PostgreSQL. Выгоды: domain тестируется без инфраструктуры, легко менять adapter (PostgreSQL → MongoDB), возможность запуска in-memory для тестов.",
+    "explanation": "## Hexagonal Architecture (Ports & Adapters)\n\n```\n         [HTTP Controller]  [Kafka Consumer]  [CLI]\n               ↓                  ↓              ↓\n         [Inbound Port (UseCase interface)]\n                        ↓\n              [APPLICATION CORE]\n               [Domain Entities]\n               [Business Logic]\n                        ↓\n         [Outbound Port (Repository, EventPublisher interface)]\n               ↓                  ↓\n         [PostgreSQL Adapter]  [Kafka Adapter]  [Redis Adapter]\n```\n\n**Ключевые правила:**\n- Domain не импортирует ничего из infrastructure\n- Порты — это интерфейсы Java/Go\n- Адаптеры — реализации, внешние библиотеки\n\n**Тестирование:**\n```java\n// Тест domain без БД:\nOrderRepository repo = new InMemoryOrderRepository(); // fake adapter\nOrderService service = new OrderService(repo);\nservice.createOrder(...); // работает без PostgreSQL\n```\n\n**В микросервисе:**\n- Inbound: `POST /orders` (REST adapter) → `CreateOrderUseCase` (port) → `OrderDomainService` (domain)\n- Outbound: `OrderDomainService` → `OrderRepository` (port) → `PostgresOrderRepository` (adapter)\n\n**Отличие от Layered Architecture**: в layered — верхние слои зависят от нижних; в hexagonal — все зависят от domain (инверсия зависимостей).",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как организовать пакеты Java-проекта под Hexagonal Architecture?",
+        "answer": "Структура пакетов: `domain/` (entities, value objects, domain events, domain services — чистый Java), `application/` (use cases, command/query objects, application services — зависит только от domain), `infrastructure/` (adapters: `web/` для HTTP, `persistence/` для JPA/JDBC, `messaging/` для Kafka, `external/` для HTTP clients). Пакет `domain` и `application` не должны содержать @Repository, @Service (Spring), @Entity (JPA) — это infrastructure аннотации. Build tool (Gradle module, Maven module) для жёсткого enforcement зависимостей."
+      },
+      {
+        "question": "Чем Hexagonal отличается от Clean Architecture Роберта Мартина?",
+        "answer": "Clean Architecture (Uncle Bob) расширяет и детализирует Hexagonal: добавляет явное разделение на 4 кольца (Entities → Use Cases → Interface Adapters → Frameworks). Правило зависимостей то же: только внутрь. Clean Architecture более предписывает структуру (разделение Entities и Use Cases). Hexagonal более гибка в реализации — определяет только концепцию портов и адаптеров без предписания внутренней структуры domain. На практике термины часто используются взаимозаменяемо."
+      }
+    ],
+    "tags": ["hexagonal", "clean-architecture", "microservices", "patterns"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Какая из проблем является фундаментальной для двухфазного коммита (2PC), делая его непригодным для высоконагруженных микросервисных систем?",
+    "referenceAnswer": "2PC — blocking protocol: участники держат блокировки на ресурсы в течение всей транзакции. Если coordinator падает после Phase 1 — участники заблокированы неопределённо долго. Это неприемлемо при высоком TPS и нескольких независимых сервисах с разными БД.",
+    "explanation": "## 2PC: фундаментальные проблемы\n\n**Протокол 2PC:**\n```\nPhase 1 (Prepare): Coordinator → Participants: «Готовы?»\n  Каждый Participant: выполнить локально → записать в WAL → ответить YES/NO\n\nPhase 2 (Commit): Все YES → Coordinator → «Commit»\n  Хотя бы один NO → Coordinator → «Rollback»\n```\n\n**Проблема 1 — Blocking:**\n- После YES в Phase 1 участник держит locks\n- Если Coordinator падает → участники заблокированы навсегда\n- Другие транзакции не могут читать/писать эти строки\n- 3PC решает это теоретически, но редко применяется\n\n**Проблема 2 — Single Point of Failure:**\n- Coordinator = SPOF; при его падении весь кластер может застыть\n\n**Проблема 3 — Latency:**\n- Минимум 2 round trips × количество участников × сетевое RTT\n- При N=5 участниках: ~5-10 RTT до завершения транзакции\n\n**Проблема 4 — Масштабируемость:**\n- Нагрузка на coordinator линейно растёт с числом транзакций\n\n**Альтернативы в микросервисах:** Saga (eventual consistency), TCC (Try-Confirm-Cancel), Outbox pattern.",
+    "options": [
+      { "id": "e1", "text": "2PC не поддерживает более двух участников", "correct": false },
+      { "id": "e2", "text": "2PC требует одинаковую СУБД у всех участников", "correct": false },
+      { "id": "e3", "text": "2PC — blocking протокол: при сбое coordinator участники блокируются на неопределённый срок, удерживая блокировки", "correct": true },
+      { "id": "e4", "text": "2PC не поддерживает rollback транзакций", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что такое TCC (Try-Confirm-Cancel) и чем отличается от Saga?",
+        "answer": "TCC — трёхфазный паттерн без глобального координатора и без 2PC: Try (резервирование ресурсов), Confirm (финализация), Cancel (освобождение резерва). Отличие от Saga: TCC работает без брокера сообщений — прямые вызовы с явной трёхфазной структурой. Saga — последовательность локальных транзакций с compensating transactions при сбое. TCC ближе к optimistic reservation pattern: Try не изменяет бизнес-состояние, только резервирует. Saga может уже изменить состояние (деньги списаны), а потом компенсировать (возврат)."
+      },
+      {
+        "question": "Когда XA транзакции (2PC) всё же оправданы?",
+        "answer": "XA/2PC оправдан в legacy enterprise-системах с умеренной нагрузкой, где: участники используют один и тот же transaction manager (Atomikos, Narayana), нагрузка невысока (< 100 TPS), strict ACID обязателен и нет ресурсов на переработку архитектуры. Примеры: JTA транзакции между JMS и БД в Java EE приложениях. В новых high-scale системах 2PC не применяется — предпочтительны Saga и eventual consistency с idempotency."
+      }
+    ],
+    "tags": ["2pc", "distributed-transactions", "consistency"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Какие виды консистентности существуют в распределённых системах (от сильной к слабой)? Когда использовать каждую?",
+    "referenceAnswer": "Иерархия: Linearizability (строжайшая — операция атомарна мгновенно; etcd, ZooKeeper) → Sequential Consistency (один порядок для всех, без реального времени) → Causal Consistency (причинно-связанные операции в правильном порядке; MongoDB sessions) → Read-Your-Writes (клиент видит свои записи) → Monotonic Read (не откатывается к более старым данным) → Eventual Consistency (сходится без активных записей; Cassandra, DynamoDB). Выбор: финансы/инвентарь — linearizability; профили пользователей — read-your-writes; лайки/просмотры — eventual.",
+    "explanation": "## Иерархия консистентности\n\n**1. Linearizability (Strict Consistency)**\n- Операция выглядит атомарной в реальном времени — есть точка, «до» которой все видят старое, «после» — новое\n- Стоимость: синхронный quorum на каждую операцию\n- Применение: distributed locks (etcd), coordination services\n\n**2. Sequential Consistency**\n- Все операции видны в одном порядке для всех, но не обязательно в реальном времени\n- Некоторые distributed lock реализации\n\n**3. Causal Consistency**\n- Причинно-связанные операции (A→B) видны в порядке A, B\n- Независимые операции — в любом порядке\n- MongoDB causally consistent sessions\n\n**4. Read-Your-Writes**\n- Клиент всегда видит свои записи (но другие клиенты — могут нет)\n- Критично для UX: пользователь изменил профиль → видит изменение\n\n**5. Monotonic Read**\n- Клиент никогда не видит более старые данные, чем видел раньше\n- Без этого: обновил настройку, F5 → настройка пропала\n\n**6. Eventual Consistency**\n- При остановке записей все реплики сойдутся; без временного bound\n- DynamoDB, Cassandra default; DNS\n\n**Conflict resolution при eventual:** last-write-wins (LWW), vector clocks, CRDTs.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что такое CRDT и когда это лучше, чем last-write-wins?",
+        "answer": "CRDT (Conflict-free Replicated Data Type) — структуры данных, спроектированные так, что concurrent операции всегда могут быть смёрджены без конфликтов. Примеры: G-Counter (только инкремент), PN-Counter (increment/decrement), OR-Set (add/remove элементов). LWW (Last-Write-Wins) прост, но теряет данные: если два пользователя одновременно добавили разные элементы в корзину — один будет потерян. CRDT сохраняет оба. Применения: совместное редактирование документов (Figma, Google Docs), distributed counters, shopping carts в eventually consistent системах."
+      },
+      {
+        "question": "Как реализовать read-your-writes при горизонтальном масштабировании?",
+        "answer": "Несколько подходов: sticky sessions (все запросы пользователя на один сервер) — нарушает stateless, сложно при failover. Читать с primary/leader — гарантирует read-your-writes, но увеличивает latency. Versioned reads — при записи клиент получает версию; при чтении указывает min-version, replica обслуживает только если её версия >= min. Timestamp propagation — аналогично с временными метками. Cassandra с LOCAL_QUORUM при чтении и записи обеспечивает read-your-writes в рамках одного datacenter."
+      }
+    ],
+    "tags": ["consistency", "distributed", "cap"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как выбрать тип базы данных под конкретный use case? Опишите критерии выбора между SQL, Document, Wide-Column, Graph, Time-Series, Search.",
+    "referenceAnswer": "Ключевые критерии: структура данных (tabular/document/graph/key-value), consistency requirements (ACID vs eventual), query patterns (JOIN/lookup/full-text/traversal), scale requirements (write throughput, data volume). SQL (PostgreSQL): сложные relationships, ACID, reporting. Document (MongoDB): flexible schema, вложенные объекты, CMS. Wide-Column (Cassandra): high write throughput, time-series, IoT. Graph (Neo4j): social networks, fraud detection. Time-Series (InfluxDB): metrics, monitoring. Search (Elasticsearch): full-text, log analytics. Полиглот-персистентность: разные части системы используют разные БД.",
+    "explanation": "## Выбор СУБД: критерии и матрица\n\n**Критерии выбора:**\n1. **Структура данных** — tabular (SQL) / document / graph / KV / columnar\n2. **Consistency** — ACID обязателен? Или eventual достаточно?\n3. **Query patterns** — complex JOIN / simple lookup / full-text / graph traversal / time range\n4. **Scale** — write throughput / data volume / read RPS\n5. **Operational expertise** — что умеет команда?\n\n**Матрица решений:**\n\n| Use Case | СУБД | Причина |\n|---|---|---|\n| Финансовые транзакции | PostgreSQL | ACID, complex queries |\n| Сессии, кэш | Redis | Sub-ms latency, TTL |\n| Каталог товаров | MongoDB/PostgreSQL JSONB | Flexible attributes |\n| IoT метрики | InfluxDB/TimescaleDB | Compression, time-range queries |\n| Social graph | Neo4j | Graph traversal O(depth) vs O(N) |\n| Лог-аналитика | Elasticsearch | Full-text, aggregations |\n| High-write append | Cassandra | Линейное масштабирование записи |\n\n**Polyglot Persistence:**\n- Orders (PostgreSQL) + Cache (Redis) + Search (Elasticsearch) + Metrics (InfluxDB)\n- Trade-off: operational complexity (разные бекапы, мониторинг, skillsets)",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Когда PostgreSQL лучше MongoDB несмотря на схожий use case?",
+        "answer": "PostgreSQL предпочтительнее когда: нужны сложные JOIN между разными сущностями — в MongoDB это $lookup (медленно на больших коллекциях). Важны ACID транзакции между несколькими коллекциями/таблицами. Команда знает SQL и не хочет учить MongoDB aggregation pipeline. Нужны строгие типы и schema validation (PostgreSQL enforcement на уровне БД). Нужен full-text search — PostgreSQL имеет встроенный tsvector/tsquery. Правило: начинай с PostgreSQL, переходи на специализированное хранилище только при явной необходимости."
+      },
+      {
+        "question": "Как синхронизировать данные между разными хранилищами (polyglot persistence)?",
+        "answer": "Несколько подходов: CDC (Change Data Capture) через Debezium — читает WAL PostgreSQL, публикует события в Kafka, consumers обновляют Elasticsearch/Redis. Dual-write с Transactional Outbox — бизнес-запись и событие синхронно, relay публикует в брокер. Periodic batch sync — Spark/Airflow job синхронизирует данные по расписанию (для аналитических БД). Materialized view pattern — events строят проекции в целевых хранилищах. Главная проблема — eventual consistency между хранилищами и handling failure при sync."
+      }
+    ],
+    "tags": ["database", "sql", "nosql", "polyglot"]
+  },
+  {
+    "directionSlug": "architecture",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Какой паттерн решает проблему «distributed monolith» — когда микросервисы технически разделены, но деплоятся совместно из-за тесных зависимостей?",
+    "referenceAnswer": "Strangler Fig Pattern позволяет постепенно мигрировать монолит, вынося функциональность в независимые сервисы через facade/proxy. Bounded Contexts (DDD) помогают правильно определить границы сервисов. Distributed monolith — результат плохих границ: микросервисы без DDD boundaries.",
+    "explanation": "## Distributed Monolith и как его избежать\n\n**Distributed Monolith — антипаттерн:**\n```\nСервис A → sync call → Сервис B → sync call → Сервис C\n         (нельзя деплоить A без B и C!)\n         + Общая БД (schema coupling)\n```\nХудшее из обоих миров: сложность distributed systems + coupling монолита.\n\n**Причины возникновения:**\n- Разделение по техническим слоям, а не бизнес-доменам\n- Нет явных Bounded Contexts\n- Синхронные вызовы в цепочках (A→B→C→D)\n- Общая база данных между «независимыми» сервисами\n\n**Решение — правильные Bounded Contexts (DDD):**\n- Каждый сервис = один Bounded Context с чёткими границами\n- Минимальные зависимости: события вместо sync calls\n- Собственная БД у каждого сервиса (Database per Service)\n\n**Strangler Fig Pattern:**\n```\nNew service ← Proxy/Facade → Legacy Monolith\n```\n- Постепенно перехватываем запросы новыми сервисами\n- Монолит «отмирает» по мере миграции\n- Риск: facade усложняется; нужна синхронизация данных при миграции",
+    "options": [
+      { "id": "f1", "text": "Strangler Fig Pattern для постепенной миграции + DDD Bounded Contexts для правильных границ", "correct": true },
+      { "id": "f2", "text": "Переход на GraphQL вместо REST устраняет distributed monolith", "correct": false },
+      { "id": "f3", "text": "Добавление API Gateway автоматически устраняет проблему", "correct": false },
+      { "id": "f4", "text": "Переход на gRPC вместо REST устраняет temporal coupling", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что такое Database per Service и почему это важно для микросервисов?",
+        "answer": "Database per Service — каждый микросервис владеет своей базой данных, недоступной напрямую другим сервисам. Это устраняет schema coupling: сервис A не может сломать сервис B изменением таблицы. Каждый сервис выбирает подходящую БД для своих нужд (polyglot). Проблема: cross-service queries — решается через API calls или events. Данные не могут быть JOIN-нуты напрямую — нужна денормализация или API composition. Это намеренный trade-off: coupling vs operational independence."
+      },
+      {
+        "question": "Как мигрировать данные при Strangler Fig, когда монолит и новый сервис работают параллельно?",
+        "answer": "Стратегии dual-write: в переходный период данные пишутся одновременно в монолит и новый сервис. Синхронизация через CDC (Debezium читает monolith DB, пишет в new service DB). Strangler при чтении: запросы проксируются — часть в monolith, часть в new service. Feature flag управляет routing. После полной миграции: новый сервис становится primary, монолит для этой функции отключается. Самое сложное — обеспечить консистентность данных в период параллельной работы."
+      }
+    ],
+    "tags": ["microservices", "ddd", "strangler-fig", "patterns"]
+  }
+]

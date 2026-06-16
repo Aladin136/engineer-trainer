@@ -24,8 +24,9 @@
   --accent-2:       #8b5cf6;
 }
 
-/* Light-mode overrides for tokens */
-:not(.dark) {
+/* Light-mode overrides for tokens — ТОЛЬКО на корне, иначе :not(.dark) матчит
+   каждый элемент и переопределяет переменные светлыми значениями даже в тёмной теме */
+html:not(.dark) {
   --bg-page:    #f1f5f9;
   --surface:    #ffffff;
   --surface-2:  #f8fafc;

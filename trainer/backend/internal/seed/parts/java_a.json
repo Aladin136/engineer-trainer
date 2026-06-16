@@ -1,0 +1,307 @@
+[
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни контракт equals/hashCode. Почему нарушение этого контракта критично для HashMap?",
+    "referenceAnswer": "Если a.equals(b) == true, то a.hashCode() == b.hashCode() — обязательно. Нарушение ломает все хэш-структуры: два «равных» объекта попадают в разные бакеты, и map.get() возвращает null даже если ключ есть. Нельзя переопределить equals без hashCode. В JPA-сущностях equals/hashCode делают по бизнес-ключу, не по id.",
+    "explanation": "## Контракт equals/hashCode\n\n**Два правила:**\n1. `a.equals(b) == true` → `a.hashCode() == b.hashCode()` (обязательно).\n2. `a.hashCode() == b.hashCode()` → `a.equals(b)` не обязательно (коллизия допустима).\n\nНарушение ломает `HashMap`, `HashSet`, `LinkedHashMap`.\n\n```java\n// ПЛОХО: equals без hashCode\npublic class User {\n    String name;\n    @Override public boolean equals(Object o) {\n        return o instanceof User u && u.name.equals(name);\n    }\n    // hashCode — от Object (по адресу)\n}\nMap<User, String> map = new HashMap<>();\nUser u1 = new User(\"Alice\");\nmap.put(u1, \"data\");\nUser u2 = new User(\"Alice\"); // equals==true, hashCode разный\nmap.get(u2); // null! Ищет не в том бакете\n\n// ПРАВИЛЬНО:\n@Override public int hashCode() {\n    return Objects.hash(name);\n}\n```\n\n`equals` должен быть рефлексивным, симметричным, транзитивным, консистентным и null-безопасным. `hashCode` должен быть стабильным, пока объект является ключом коллекции. Изменение поля, используемого в hashCode, пока объект в HashMap, «теряет» его навсегда.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что произойдёт, если поле из hashCode изменится, пока объект — ключ в HashMap?",
+        "answer": "Объект «потеряется»: его hashCode изменится, и HashMap будет искать его в другом бакете. get() вернёт null, containsKey() — false, хотя объект физически хранится в таблице. Это классическая причина утечек памяти в HashMap. Решение — использовать только immutable поля в equals/hashCode."
+      },
+      {
+        "question": "Как records Java 16+ обрабатывают equals/hashCode?",
+        "answer": "Компилятор автоматически генерирует equals/hashCode на основе всех компонентов record. Два record-объекта равны, если все их компоненты равны. Это правильная реализация по умолчанию, и её нельзя «сломать» добавив поле, не включив в компоненты — record не позволяет добавлять instance fields."
+      }
+    ],
+    "tags": ["core-java", "equals", "hashCode", "collections"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что напечатает следующий код?\n```java\nString a = \"hello\";\nString b = new String(\"hello\");\nString c = b.intern();\nSystem.out.println(a == b);\nSystem.out.println(a == c);\n```",
+    "referenceAnswer": "a==b: false (b — новый объект в heap, не из пула). a==c: true (intern() возвращает объект из String pool, который совпадает с литералом a).",
+    "explanation": "## String Pool и intern()\n\n**String pool** (с Java 7 — в heap) хранит уникальные строковые литералы. Литерал `\"hello\"` автоматически интернируется.\n\n```java\nString a = \"hello\";             // из pool\nString b = new String(\"hello\"); // новый объект в heap\nString c = b.intern();          // получить из pool\n\nSystem.out.println(a == b);  // false — разные ссылки\nSystem.out.println(a == c);  // true  — один объект из pool\nSystem.out.println(a.equals(b)); // true — одинаковое содержимое\n```\n\n`intern()` — дорогая операция (синхронизация на глобальной таблице). Используют для экономии памяти на большом числе одинаковых строк (коды стран, статусы). Злоупотребление `intern()` создаёт конкуренцию потоков.",
+    "options": [
+      { "id": "a1", "text": "false / false", "correct": false },
+      { "id": "a2", "text": "true / true", "correct": false },
+      { "id": "a3", "text": "false / true", "correct": true },
+      { "id": "a4", "text": "true / false", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Где физически находится String pool в Java 7+ и что это меняет?",
+        "answer": "С Java 7 pool переехал из PermGen в heap. Это значит, что строки в pool могут быть собраны GC (если на них нет живых ссылок), что устранило проблему OOM: PermGen space при чрезмерном использовании intern(). До Java 7 пул был фиксированного размера и быстро заполнялся при активном intern()."
+      },
+      {
+        "question": "Оптимизирует ли компилятор конкатенацию строковых литералов?",
+        "answer": "Да. `String x = \"hel\" + \"lo\"` компилятор свёртывает в `\"hello\"` — результат кладётся в пул. Но `String y = someVar + \"lo\"` — runtime конкатенация через StringBuilder, результат не попадает в пул автоматически."
+      }
+    ],
+    "tags": ["core-java", "string", "string-pool"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как создать правильный immutable класс в Java? Какие частые ошибки при реализации?",
+    "referenceAnswer": "Класс final, все поля private final, нет сеттеров, конструктор делает defensive copy мутабельных аргументов, геттеры возвращают defensive copy или unmodifiable обёртки. Частые ошибки: final-поле с мутабельным объектом (List), забыть defensive copy в конструкторе или геттере.",
+    "explanation": "## Immutable класс в Java\n\n**Правила:**\n1. `final` класс — нельзя унаследоваться и «сломать».\n2. Все поля `private final`.\n3. Нет сеттеров.\n4. Defensive copy в конструкторе.\n5. Defensive copy в геттерах или возврат unmodifiable.\n\n```java\npublic final class ImmutableOrder {\n    private final String id;\n    private final List<String> items;\n\n    public ImmutableOrder(String id, List<String> items) {\n        this.id = Objects.requireNonNull(id);\n        this.items = List.copyOf(items); // Java 10+, unmodifiable + copy\n    }\n\n    public String getId() { return id; }\n    public List<String> getItems() { return items; } // List.copyOf уже immutable\n}\n```\n\n**Типичная ошибка:**\n```java\nprivate final List<String> items; // final — только ссылка\n// items.add(\"x\") всё ещё работает! Нужен copyOf.\n```\n\nImmutable объекты thread-safe «бесплатно», их hashCode можно кэшировать (как в String). Records (Java 16) автоматически выполняют большинство правил.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Почему String в Java immutable и какие преимущества это даёт?",
+        "answer": "String immutable потому что: 1) hashCode кэшируется (вычисляется один раз), что ускоряет HashMap; 2) Безопасность — строка-ключ в Map не может быть изменена; 3) Thread-safety бесплатно; 4) String pool работает только с immutable строками. Недостаток: создание новых объектов при каждой модификации — используй StringBuilder."
+      },
+      {
+        "question": "Когда immutability создаёт проблемы с производительностью?",
+        "answer": "При частых модификациях: `String += ` в цикле создаёт O(n) объектов. Для сложных объектов с частыми изменениями нужен Builder-паттерн или mutable копия (copy-on-write). В высоконагруженных системах excessive allocation из immutability создаёт GC-давление — тогда используют object pooling или mutable value holders."
+      }
+    ],
+    "tags": ["core-java", "immutability", "design"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какое утверждение про checked exceptions в Java ВЕРНО?",
+    "referenceAnswer": "Checked exceptions не компилируются в лямбды без обёртки, что является одной из причин тренда на unchecked exceptions в современных фреймворках.",
+    "explanation": "## Checked vs Unchecked Exceptions\n\n**Checked** (наследники `Exception`, кроме `RuntimeException`): компилятор требует явной обработки. Пример: `IOException`, `SQLException`.\n\n**Unchecked** (наследники `RuntimeException`): компилятор не требует обработки.\n\n**Проблема с лямбдами:**\n```java\n// НЕ компилируется — IOException checked:\nlist.forEach(file -> process(file)); // если process throws IOException\n\n// Решение:\nlist.forEach(file -> {\n    try { process(file); }\n    catch (IOException e) { throw new UncheckedIOException(e); }\n});\n```\n\nSpring, Hibernate используют unchecked exceptions, чтобы не загрязнять сигнатуры методов. При создании своего исключения всегда сохраняй cause: `super(message, cause)` — без этого теряется стек ошибки.",
+    "options": [
+      { "id": "b1", "text": "Checked exceptions нельзя использовать в try-with-resources", "correct": false },
+      { "id": "b2", "text": "Checked exceptions нельзя бросать внутри лямбды без явной обёртки", "correct": true },
+      { "id": "b3", "text": "RuntimeException является checked exception", "correct": false },
+      { "id": "b4", "text": "Unchecked exceptions нельзя перехватить в catch-блоке", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Почему потеря cause — антипаттерн?",
+        "answer": "Если написать `throw new MyException(e.getMessage())` вместо `throw new MyException(message, e)`, то исходный стектрейс теряется. В логах видно только новое исключение без цепочки вызовов, приведших к ошибке. Это делает диагностику в production практически невозможной. Всегда передавай оригинальное исключение как cause."
+      },
+      {
+        "question": "Как try-with-resources обрабатывает несколько исключений (suppressed)?",
+        "answer": "Если и тело try, и метод close() бросают исключения, JVM «гасит» исключение из close() и сохраняет его как suppressed в основном исключении. Получить можно через `e.getSuppressed()`. Без try-with-resources при ручном close() в finally — исключение из finally подавляет исходное, что приводит к потере информации."
+      }
+    ],
+    "tags": ["core-java", "exceptions"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "self",
+    "prompt": "SOLID на практике в Java: где нарушают чаще всего и как это проявляется в коде?",
+    "referenceAnswer": "SRP — God-классы (UserService с бизнес-логикой, email, PDF). OCP — switch/if-else по типу вместо полиморфизма. LSP — Square extends Rectangle. ISP — жирные интерфейсы с методами, которые реализуют пустыми. DIP — new внутри класса вместо конструкторного DI. Spring реализует DIP через IoC контейнер.",
+    "explanation": "## SOLID в Java на практике\n\n**S — Single Responsibility:**\n```java\n// ПЛОХО: три причины для изменения\nclass UserService {\n    void saveToDb(User u) { ... }   // 1\n    void sendEmail(User u) { ... }  // 2\n    void generatePdf(User u) { ... } // 3\n}\n```\n\n**O — Open/Closed:**\n```java\n// ПЛОХО: добавить Triangle = изменить метод\ndouble area(Shape s) {\n    if (s instanceof Circle) return ...;\n    if (s instanceof Rectangle) return ...;\n}\n// ХОРОШО: полиморфизм — каждый Shape реализует area()\n```\n\n**L — Liskov:** `Square extends Rectangle` — нарушение. Установка ширины квадрата неявно меняет высоту, что ломает контракт Rectangle.\n\n**I — Interface Segregation:**\n```java\n// ПЛОХО:\ninterface Worker { void work(); void eat(); void sleep(); }\n// ХОРОШО: Workable, Eatable отдельно\n```\n\n**D — Dependency Inversion:**\n```java\n// ПЛОХО:\nclass OrderService {\n    private MySQLRepo repo = new MySQLRepo(); // жёсткая зависимость\n}\n// ХОРОШО:\nclass OrderService {\n    private final OrderRepository repo; // интерфейс\n    public OrderService(OrderRepository repo) { this.repo = repo; }\n}\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Когда нарушение SRP оправдано намеренно?",
+        "answer": "Когда стоимость абстракции превышает выгоду: маленький одноразовый скрипт, тесты (где контроль всего в одном месте удобен), performance-критичный код, где разделение создаёт лишние аллокации. В микросервисах сам сервис — уже единица ответственности, и жёсткое SRP внутри него может быть избыточным."
+      },
+      {
+        "question": "Как Spring реализует DIP через IoC?",
+        "answer": "Spring IoC контейнер создаёт объекты и внедряет зависимости через конструктор, сеттер или поле. Код зависит от интерфейса (абстракции), а не от реализации. @Bean в конфигурации или @Component с @Autowired. При тестировании реализацию можно подменить mock-объектом без изменения кода — это и есть DIP в действии."
+      }
+    ],
+    "tags": ["architecture", "solid", "design-patterns"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Абстрактный класс vs интерфейс: когда что выбирать и как Java 8 изменила это решение?",
+    "referenceAnswer": "Абстрактный класс — когда нужно общее состояние (поля), конструктор, Template Method паттерн. Интерфейс — контракт для несвязанных классов, множественная реализация. Java 8 добавила default/static методы в интерфейс, сократив разрыв. Но состояние (поля) по-прежнему только у абстрактного класса. Diamond problem с default методами решается: конкретный класс или интерфейс-наследник переопределяет метод.",
+    "explanation": "## Абстрактный класс vs Интерфейс\n\n| | Абстрактный класс | Интерфейс |\n|---|---|---|\n| Состояние | Любые поля | Только `static final` |\n| Конструктор | Есть | Нет |\n| Наследование | Одиночное | Множественная реализация |\n| default методы | Конкретные методы | `default` (с Java 8) |\n| private методы | Да | С Java 9 |\n\n**Когда абстрактный класс:**\n```java\n// Template Method паттерн\nabstract class DataProcessor {\n    public final void process() {\n        readData();\n        processData(); // абстрактный шаг\n        writeData();\n    }\n    protected abstract void processData();\n    private void readData() { ... }\n    private void writeData() { ... }\n}\n```\n\n**Когда интерфейс:** контракт для несвязанных классов, marker interface (Serializable), множественная реализация.\n\n**Diamond problem** с default методами: если класс реализует два интерфейса с одинаковым default методом — обязателен override с явным указанием: `InterfaceA.super.method()`.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что такое diamond problem и как Java его решает?",
+        "answer": "Diamond problem — конфликт при наследовании одного метода из нескольких источников. В Java классы не могут множественно наследоваться, поэтому конфликт возможен только с default методами интерфейсов. Правила приоритета: 1) конкретный класс побеждает интерфейс; 2) более специфичный интерфейс побеждает менее специфичный; 3) если конфликт — ошибка компиляции, нужен явный override."
+      },
+      {
+        "question": "Почему sealed классы (Java 17) иногда лучше абстрактного класса?",
+        "answer": "Sealed классы явно объявляют все разрешённые подтипы через `permits`. Это позволяет компилятору проверять exhaustiveness в switch/pattern matching — не нужен default. Абстрактный класс открыт для любого наследования. Sealed + records — идеальная комбинация для моделирования алгебраических типов данных (ADT)."
+      }
+    ],
+    "tags": ["core-java", "oop", "design"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что такое PECS в Generics и что можно делать с `List<? extends Number>`?",
+    "referenceAnswer": "PECS: Producer Extends, Consumer Super. Из List<? extends Number> можно читать элементы как Number, но нельзя писать — компилятор не знает точный тип (Integer? Double?). В List<? super Integer> можно писать Integer, читать только как Object.",
+    "explanation": "## PECS (Producer Extends, Consumer Super)\n\n**Producer Extends** (`? extends T`): коллекция отдаёт элементы — используй `extends`.\n**Consumer Super** (`? super T`): коллекция принимает элементы — используй `super`.\n\n```java\npublic static <T> void copy(List<? extends T> src, List<? super T> dst) {\n    for (T item : src) dst.add(item);\n}\n\nList<Integer> ints = List.of(1, 2, 3);\nList<Number> nums = new ArrayList<>();\ncopy(ints, nums); // OK: Integer extends Number\n```\n\n```java\nList<? extends Number> producer = List.of(1, 2.5);\nNumber n = producer.get(0); // OK — читаем как Number\nproducer.add(1);            // ОШИБКА — тип неизвестен\n\nList<? super Integer> consumer = new ArrayList<Number>();\nconsumer.add(42);           // OK\nInteger i = consumer.get(0); // ОШИБКА — только Object\nObject o = consumer.get(0);  // OK\n```",
+    "options": [
+      { "id": "c1", "text": "Можно и читать Number, и писать Integer", "correct": false },
+      { "id": "c2", "text": "Можно читать как Number, нельзя писать", "correct": true },
+      { "id": "c3", "text": "Нельзя ни читать, ни писать", "correct": false },
+      { "id": "c4", "text": "Можно писать Integer, читать только как Object", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Почему List<String> не является подтипом List<Object>?",
+        "answer": "Generics в Java инвариантны. Если бы List<String> был подтипом List<Object>, можно было бы написать: `List<Object> list = new ArrayList<String>(); list.add(42);` — это нарушило бы типобезопасность. Массивы в Java ковариантны (String[] является Object[]), что приводит к ArrayStoreException в runtime — пример того, почему ковариантность коллекций опасна."
+      },
+      {
+        "question": "Что такое unbounded wildcard <?> и когда используется?",
+        "answer": "`List<?>` означает список неизвестного типа. Можно читать элементы только как Object, писать нельзя (кроме null). Используется когда метод работает с коллекцией не используя тип элементов: `printSize(List<?> list) { System.out.println(list.size()); }`. Это выразительнее чем `List<Object>` — последний принимает только List<Object>, а не List<String>."
+      }
+    ],
+    "tags": ["generics", "pecs", "wildcards"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как работает type erasure и какие ограничения он накладывает на generics?",
+    "referenceAnswer": "Type erasure — компилятор удаляет generic-параметры при компиляции: List<String> и List<Integer> в байткоде одинаковы (List). Нельзя: instanceof с generic параметром, создать T[], new T(), перегрузить по generic параметру, throw/catch T. Workaround — передавать Class<T>, использовать TypeToken/TypeReference.",
+    "explanation": "## Type Erasure\n\nList<String> и List<Integer> в байткоде — один и тот же тип `List`.\n\n```java\nList<String> strings = new ArrayList<>();\nList<Integer> ints = new ArrayList<>();\nstrings.getClass() == ints.getClass(); // true!\n```\n\n**Ограничения:**\n```java\n// Нельзя instanceof с параметром:\nif (obj instanceof List<String>) { } // ошибка компиляции\n\n// Нельзя создать массив:\nT[] arr = new T[10]; // ошибка\n\n// Нельзя new T():\nT obj = new T(); // ошибка\n\n// Нельзя перегрузить по generic:\nvoid process(List<String> l) { }\nvoid process(List<Integer> l) { } // ошибка — одинаковый erasure\n```\n\n**Workarounds:**\n```java\n// Передать Class<T>\npublic <T> T create(Class<T> cls) throws Exception {\n    return cls.getDeclaredConstructor().newInstance();\n}\n\n// Jackson TypeReference — анонимный подкласс «захватывает» тип:\nList<MyDto> list = mapper.readValue(json, new TypeReference<List<MyDto>>() {});\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как Jackson десериализует List<MyDto> если типы стёрты?",
+        "answer": "TypeReference использует анонимный подкласс: `new TypeReference<List<MyDto>>(){}`. Байткод сохраняет generic-параметры суперкласса, и Jackson извлекает тип через `getClass().getGenericSuperclass()` — ParameterizedType с аргументами. Это паттерн TypeToken из Guava: «захват» типа через анонимный подкласс."
+      },
+      {
+        "question": "Что такое reifiable types?",
+        "answer": "Reifiable types — типы, о которых runtime сохраняет полную информацию (не стёртую). К ним относятся: негенерализованные типы (String, int[]), необработанные типы (List без параметра), unbounded wildcard (List<?>), массивы reifiable типов (String[]). Только к reifiable типам применимы instanceof и создание массивов."
+      }
+    ],
+    "tags": ["generics", "type-erasure", "jvm"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как устроен HashMap внутри? Что изменилось в Java 8 и как это влияет на производительность?",
+    "referenceAnswer": "Массив бакетов Node<K,V>[]. Ключ → hashCode → (n-1)&hash → индекс. Коллизии — linked list в бакете. Java 8: при >8 элементов в бакете список превращается в красно-чёрное дерево (O(log n) вместо O(n)). Размер всегда степень двойки. Load factor 0.75 — компромисс память/коллизии. При переполнении — resize (удвоение + rehash).",
+    "explanation": "## Внутреннее устройство HashMap\n\n**Структура:** `Node<K,V>[] table` — массив бакетов.\n\n**Операция put:**\n1. `hash = key.hashCode() ^ (h >>> 16)` — XOR старших/младших битов для лучшего распределения.\n2. `index = (table.length - 1) & hash`.\n3. Если бакет пуст — вставить Node.\n4. Коллизия — перебрать список, найти равный ключ или добавить.\n5. Если `size > capacity * 0.75` — resize (удвоение + rehash).\n\n**Java 8: treeification:**\n```\nTREEIFY_THRESHOLD = 8: linked list → красно-чёрное дерево\nUNTREEIFY_THRESHOLD = 6: дерево → список\n```\nДо Java 8: O(n) в худшем случае (все ключи в одном бакете).\nJava 8+: O(log n) — дерево при плохом hashCode.\n\n**Правильная инициализация:**\n```java\n// Избежать resize если знаешь размер:\nMap<K,V> map = new HashMap<>(expectedSize * 4 / 3 + 1);\n// Или: Guava Maps.newHashMapWithExpectedSize(1000)\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что происходит при одновременной записи в HashMap из двух потоков?",
+        "answer": "В Java 8+ — data corruption: потеря записей, неконсистентное состояние. В Java 7 была знаменитая проблема infinite loop при resize: два потока создавали циклическую ссылку в linked list, и последующий get() зависал навсегда. Для многопоточности используй ConcurrentHashMap."
+      },
+      {
+        "question": "Почему HashMap допускает один null-ключ, а Hashtable — нет?",
+        "answer": "Для null-ключа HashMap использует hash=0 (специальная ветка). Hashtable вызывает key.hashCode() без проверки, что бросит NullPointerException. Это осознанное дизайнерское решение: Hashtable — legacy, в нём не было специальной обработки null. ConcurrentHashMap тоже не допускает null-ключ — null означал бы «нет значения», что неоднозначно при putIfAbsent."
+      }
+    ],
+    "tags": ["collections", "hashmap", "performance"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что такое fail-fast итератор и как избежать ConcurrentModificationException при удалении элементов из ArrayList?",
+    "referenceAnswer": "Fail-fast итераторы (ArrayList, HashMap) хранят modCount и при каждом next() проверяют, не изменилась ли коллекция. Безопасное удаление — через Iterator.remove() или list.removeIf().",
+    "explanation": "## Fail-fast итераторы\n\n`ArrayList`, `HashMap`, `HashSet` — fail-fast: хранят `modCount`, при структурном изменении бросают `ConcurrentModificationException`.\n\n```java\nList<String> list = new ArrayList<>(List.of(\"a\", \"b\", \"c\"));\n\n// ПЛОХО — ConcurrentModificationException:\nfor (String s : list) {\n    if (s.equals(\"b\")) list.remove(s);\n}\n\n// ХОРОШО — Iterator.remove():\nIterator<String> it = list.iterator();\nwhile (it.hasNext()) {\n    if (it.next().equals(\"b\")) it.remove();\n}\n\n// ХОРОШО — Java 8:\nlist.removeIf(s -> s.equals(\"b\"));\n```\n\n**Fail-safe** (ConcurrentHashMap, CopyOnWriteArrayList) — итерируют по snapshot или weakly-consistent: не бросают CME, но могут не видеть свежих изменений.",
+    "options": [
+      { "id": "d1", "text": "Создать копию списка и итерировать по копии, удаляя из оригинала", "correct": false },
+      { "id": "d2", "text": "Использовать Iterator.remove() или list.removeIf()", "correct": true },
+      { "id": "d3", "text": "Использовать synchronized(list) вокруг цикла", "correct": false },
+      { "id": "d4", "text": "Перебирать в обратном порядке через индекс", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Является ли ConcurrentModificationException гарантией потокобезопасности?",
+        "answer": "Нет. CME — best-effort механизм обнаружения ошибок, не гарантия. Два потока могут одновременно изменить HashMap так, что modCount совпадёт и CME не будет, но данные окажутся повреждены. Для многопоточной итерации нужны потокобезопасные коллекции (ConcurrentHashMap, CopyOnWriteArrayList)."
+      },
+      {
+        "question": "Что такое spliterator и как он связан с параллельными стримами?",
+        "answer": "Spliterator (splittable iterator) — интерфейс для параллельной обработки: позволяет разбивать источник на части для параллельного выполнения. Stream API использует Spliterator как источник данных. ArrayList имеет эффективный Spliterator, разбивающий список по индексам. LinkedList имеет менее эффективный — нет произвольного доступа."
+      }
+    ],
+    "tags": ["collections", "iterator", "concurrency"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как работает Java Memory Model (JMM) и что такое happens-before?",
+    "referenceAnswer": "JMM определяет, когда запись одного потока видна чтению другого. Happens-before (HB) — частичный порядок: если A hb B, все изменения A видны B. Правила: порядок программы, разблокировка→захват монитора, volatile-запись→чтение, Thread.start(), Thread.join(). Volatile даёт видимость, но не атомарность составных операций.",
+    "explanation": "## Java Memory Model (JMM)\n\nБез JMM компилятор, JIT и CPU могут переупорядочивать операции. JMM определяет правила видимости.\n\n**Правила happens-before:**\n1. Program order — действия в потоке hb следующему.\n2. Monitor — `unlock` hb `lock` того же монитора.\n3. Volatile — запись hb последующему чтению той же переменной.\n4. Thread.start() hb любому действию в запущенном потоке.\n5. Transitivity — A hb B, B hb C → A hb C.\n\n```java\n// Без volatile — гонка:\nprivate boolean running = true;\nvoid run() { while (running) { } } // может зависнуть навсегда\n\n// С volatile:\nprivate volatile boolean running = true;\nvoid stop() { running = false; }  // volatile write\nvoid run() { while (running) { } } // volatile read — видит write\n```\n\n**Visibility vs Atomicity:**\n`volatile` гарантирует видимость. Но `volatile int counter; counter++` — не атомарно (три операции). Для атомарного инкремента нужен `AtomicInteger`.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что такое 'stale value' в контексте JMM?",
+        "answer": "Stale value — устаревшее значение, которое поток видит в своём кэше процессора, хотя другой поток уже записал новое значение. Без happens-before связи JVM не гарантирует, когда новое значение «распространится» в кэш читающего потока. volatile, synchronized и другие примитивы создают HB-связи, обязывающие JVM «сбросить» кэш."
+      },
+      {
+        "question": "Почему double и long без volatile могут читаться частично на 32-bit JVM?",
+        "answer": "64-битные типы (long, double) на 32-битной JVM могут записываться двумя 32-битными операциями. Если один поток читает в момент между двумя записями другого, он получит «рваное» значение — старшие 32 бита одного значения и младшие другого. volatile запрещает это: запись/чтение 64-битных volatile-переменных всегда атомарны. На 64-битных JVM это не проблема, но стандарт не гарантирует."
+      }
+    ],
+    "tags": ["jmm", "concurrency", "volatile"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что вернёт `counter.incrementAndGet()` если `AtomicInteger counter = new AtomicInteger(5)` и два потока одновременно вызывают этот метод?",
+    "referenceAnswer": "Каждый поток получит уникальное значение: 6 и 7 (или 7 и 6). CAS гарантирует, что каждый инкремент атомарен и не теряется — оба потока увидят результат, итоговое значение будет 7.",
+    "explanation": "## AtomicInteger и CAS\n\n`AtomicInteger.incrementAndGet()` использует CAS (Compare-And-Swap) — атомарную CPU-инструкцию:\n\n```\nloop:\n  old = read(counter)    // читаем текущее\n  new = old + 1\n  if CAS(counter, old, new) → return new  // атомарно\n  else → retry                             // кто-то успел раньше\n```\n\nДва потока при `counter = 5`:\n- Один успевает первым: CAS(5, 6) → возвращает 6.\n- Второй retry: CAS(6, 7) → возвращает 7.\n\nИтог: 7, оба потока получили разные значения. Никакой потери инкремента.\n\n**Отличие от volatile int:**\n```java\nvolatile int c = 5;\n// c++ — НЕ атомарно: read(5) + 1 = 6, write(6)\n// Два потока могут оба прочитать 5 и оба записать 6\n```\n\n**LongAdder** — ещё быстрее при высокой конкуренции, раздаёт ячейки потокам, сумма — итог.",
+    "options": [
+      { "id": "e1", "text": "Оба потока получат 6 (одно из инкрементов потеряется)", "correct": false },
+      { "id": "e2", "text": "Один поток получит 6, другой — 7 (итоговое значение 7)", "correct": true },
+      { "id": "e3", "text": "Произойдёт гонка данных и результат непредсказуем", "correct": false },
+      { "id": "e4", "text": "Выбросится ConcurrentModificationException", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что такое ABA-проблема и как её решает AtomicStampedReference?",
+        "answer": "ABA: поток A читает значение «A». Поток B меняет A→B→A. Поток A делает CAS(A, new) — успешно, хотя состояние изменялось. AtomicStampedReference хранит пару (значение, stamp). CAS сравнивает и значение, и stamp (версию). Даже если значение вернулось к A, stamp изменился — CAS провалится. Актуально для алгоритмов с переиспользованием узлов (lock-free стеки, очереди)."
+      },
+      {
+        "question": "Почему LongAdder быстрее AtomicLong при высокой конкуренции?",
+        "answer": "AtomicLong при конкуренции вынуждает потоки постоянно повторять CAS — это spinning с cache invalidation. LongAdder создаёт массив ячеек (cells): каждый поток инкрементирует «свою» ячейку, избегая конкуренции. sum() складывает все ячейки. Минус: sum() не атомарна — между чтением ячеек другой поток может записать. Для точных счётчиков (если нужно читать промежуточный результат) — AtomicLong."
+      }
+    ],
+    "tags": ["concurrency", "atomic", "cas"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "self",
+    "prompt": "CompletableFuture: ключевые паттерны, подводные камни, отличие thenApply от thenApplyAsync.",
+    "referenceAnswer": "thenApply выполняется в потоке, завершившем CF (или в вызывающем, если уже завершено). thenApplyAsync — в пуле (по умолчанию commonPool). Исключения «глотаются» без exceptionally/handle. cancel() не прерывает поток. Для timeout в Java 9: orTimeout/completeOnTimeout. allOf — ждать всех, anyOf — первого.",
+    "explanation": "## CompletableFuture: паттерны\n\n```java\nCompletableFuture<String> cf =\n    CompletableFuture.supplyAsync(() -> fetchData(), executor);\n\n// Трансформация:\ncf.thenApply(s -> s.toUpperCase())        // в потоке CF\n  .thenApplyAsync(s -> s + \"!\", executor) // в executor\n\n// Комбинирование:\nCompletableFuture<User> user = getUser(id);\nCompletableFuture<Order> order = getOrder(id);\nuser.thenCombine(order, (u, o) -> process(u, o)); // оба\n\nCompletableFuture.allOf(user, order)\n    .thenRun(() -> System.out.println(\"done\"));\n\n// Ошибки:\ncf.exceptionally(ex -> \"default\")\n  .handle((res, ex) -> ex != null ? \"error\" : res)\n  .whenComplete((res, ex) -> log(res, ex)); // side-effect\n\n// Timeout (Java 9):\ncf.orTimeout(1, TimeUnit.SECONDS)\n  .completeOnTimeout(\"fallback\", 1, TimeUnit.SECONDS);\n```\n\n**Подводные камни:**\n1. Без `exceptionally`/`handle` исключения теряются.\n2. `cancel()` не прерывает поток — только помечает CF отменённым.\n3. `thenApply` без `Async` может выполниться в вызывающем потоке.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как правильно передавать MDC-контекст через CompletableFuture?",
+        "answer": "MDC SLF4J хранится в ThreadLocal и не наследуется автоматически в CompletableFuture. Решение: 1) Перехватить MDC до запуска CF и явно установить в Executor через custom executor-обёртку. 2) Использовать MDCTaskDecorator из Spring. 3) TTL (TransmittableThreadLocal от Alibaba) — инструментация для прозрачной передачи. Без решения трассировка в асинхронном коде теряется."
+      },
+      {
+        "question": "Как CompletableFuture соотносится с Project Reactor Mono?",
+        "answer": "CF — eager: начинает выполнение при создании. Mono — lazy: ничего не происходит без подписки. Mono поддерживает операторы backpressure, rich composition API, стратегии retry, scheduling. CF проще для единичных асинхронных значений без backpressure. Mono неотменяем через простой cancel — нужна явная поддержка. Для IO-bound кода с Virtual Threads CF + executor часто достаточно."
+      }
+    ],
+    "tags": ["concurrency", "completablefuture", "async"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Virtual Threads (Project Loom, Java 21): как работают, когда применять, что ломается?",
+    "referenceAnswer": "Виртуальные потоки — лёгкие потоки JVM, мультиплексированные на carrier threads (OS threads). При блокирующем IO виртуальный поток паркуется, освобождая carrier. Подводные камни: pinning при synchronized/native (решение — ReentrantLock), ThreadLocal при миллионах VT может занять память, CPU-bound задачи не ускоряются.",
+    "explanation": "## Virtual Threads (Java 21)\n\n**Проблема:** каждый OS thread = ~1 МБ стека. 10 000 concurrent requests = 10 000 OS threads.\n\n**Virtual Threads:** стек начинается с сотен байт (heap-allocated), JVM мультиплексирует на carrier threads.\n\n```java\n// Создание:\nThread vt = Thread.ofVirtual().start(() -> {\n    var result = httpClient.send(request, ...).body(); // блокирует VT, не carrier\n});\n\n// Пул:\ntry (var exec = Executors.newVirtualThreadPerTaskExecutor()) {\n    for (int i = 0; i < 100_000; i++) {\n        exec.submit(() -> handleRequest());\n    }\n} // auto-close\n```\n\n**Pinning (anchoring):** виртуальный поток «прикалывается» к carrier при:\n- `synchronized` блоке.\n- Native методах.\n\nCarrier заблокирован, не может выполнять других VT.\n\n```java\n// ПЛОХО: pinning\nsynchronized (lock) { httpCall(); }\n// ХОРОШО:\nReentrantLock lock = new ReentrantLock();\nlock.lock();\ntry { httpCall(); } finally { lock.unlock(); }\n```\n\nДиагностика: `-Djdk.tracePinnedThreads=full`.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Нужен ли WebFlux если есть Virtual Threads?",
+        "answer": "Для большинства IO-bound сервисов Virtual Threads делают реактивный стек необязательным: классический Spring MVC с VT даёт сопоставимый throughput проще. WebFlux остаётся ценным для: backpressure (Flux управляет скоростью producer/consumer), streaming операторов, rich Reactor API. Spring Boot 3.2+ поддерживает Virtual Threads прозрачно: достаточно `spring.threads.virtual.enabled=true`."
+      },
+      {
+        "question": "Что такое ScopedValue и чем он лучше ThreadLocal для VT?",
+        "answer": "ScopedValue (JEP 446, preview Java 21) — иммутабельная переменная, связанная с областью видимости (scope), а не с потоком. Работает корректно с Virtual Threads: значение автоматически передаётся в дочерние задачи в рамках scope. ThreadLocal при миллионах VT создаёт overhead: ThreadLocalMap хранится в каждом Thread-объекте. ScopedValue — пишем один раз и только читаем внутри scope."
+      }
+    ],
+    "tags": ["virtual-threads", "loom", "concurrency", "java21"]
+  }
+]

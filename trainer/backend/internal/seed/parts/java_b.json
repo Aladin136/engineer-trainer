@@ -1,0 +1,332 @@
+[
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как диагностировать утечку памяти в Java-приложении? Инструменты и методология.",
+    "referenceAnswer": "Симптомы: медленно растущий heap, частые Full GC, OOM. Методология: 1) GC logging (GCEasy), 2) heap dump (jmap или HeapDumpOnOutOfMemoryError), анализ в Eclipse MAT — retained heap, leak suspects. Типичные причины: static коллекции без eviction, ThreadLocal без remove(), listener не отписан, ClassLoader leak при redeploy.",
+    "explanation": "## Диагностика утечки памяти\n\n**GC logging (первый шаг):**\n```bash\n-Xlog:gc*:file=gc.log:time,level,tags:filecount=10,filesize=20m\n# Анализ: GCEasy.io, GCViewer\n```\n\n**Heap dump:**\n```bash\njmap -dump:format=b,file=heap.hprof <pid>\n# При OOM автоматически:\n-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp/\n```\n\nВ **Eclipse MAT**: «Leak Suspects Report» → «Retained Heap» — кто держит больше всего памяти.\n\n**Типичные причины:**\n```java\n// 1. Static коллекция без eviction:\nstatic Map<String, Data> cache = new HashMap<>(); // растёт вечно!\n\n// 2. Listener не отписан:\neventBus.subscribe(this); // удержание ссылки\n// Решение: WeakReference или явный unsubscribe\n\n// 3. ThreadLocal без remove() в thread pool:\nthreadLocal.set(new BigObject());\n// В конце задачи ОБЯЗАТЕЛЬНО:\nthreadLocal.remove();\n\n// 4. Inner class держит outer:\nbutton.setListener(new ActionListener() {\n    // Анонимный класс держит ссылку на внешний объект\n});\n```\n\n**Java Flight Recorder (production-safe):**\n```bash\n-XX:StartFlightRecording=duration=60s,filename=recording.jfr\n# Анализ: JDK Mission Control\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что такое Soft Reference и как использовать для кэша?",
+        "answer": "SoftReference<T> — GC собирает объект только при нехватке памяти (перед OOM). Используется для memory-sensitive кэшей: `Map<Key, SoftReference<Value>> cache`. Если памяти достаточно — значение живёт. При нехватке — очищается. Guava Cache использует SoftValues. PhantomReference — для пост-GC cleanup (альтернатива finalize): объект уже недостижим, но Reference сохраняется в ReferenceQueue."
+      },
+      {
+        "question": "Чем отличается memory leak от legitimate memory growth?",
+        "answer": "Legitimate growth: приложение кэширует больше данных при росте нагрузки — heap растёт, но стабилизируется. Memory leak: heap растёт монотонно без стабилизации, даже при постоянной нагрузке или после её снятия. Диагностика: heap dump в двух точках времени, сравнение retained heap — если те же объекты накапливаются, это leak. MAT «Compare Snapshots» — удобно."
+      }
+    ],
+    "tags": ["jvm", "memory", "profiling", "gc"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Расскажи о структуре памяти JVM: heap, stack, Metaspace, Code Cache. Что где хранится?",
+    "referenceAnswer": "Heap — объекты и массивы (Young Gen: Eden+S0+S1, Old Gen). Stack — per-thread: фреймы методов, локальные переменные, примитивы, ссылки. Metaspace (Java 8+, заменил PermGen) — метаданные классов в native memory. Code Cache — JIT-скомпилированный нативный код. Off-heap — ByteBuffer.allocateDirect, Netty — вне GC.",
+    "explanation": "## Структура памяти JVM\n\n```\nJVM Memory:\n┌─────────────────────────────────────────┐\n│              Native Memory              │\n│  Metaspace(метаданные)  Code Cache(JIT) │\n│  Thread Stacks (per-thread frames)      │\n│  ┌───────────────────────────────────┐  │\n│  │              HEAP                 │  │\n│  │  Young: Eden | S0 | S1            │  │\n│  │  Old (Tenured)                    │  │\n│  └───────────────────────────────────┘  │\n└─────────────────────────────────────────┘\n```\n\n**Heap** (`-Xms`, `-Xmx`): объекты, массивы. GC управляет.\n\n**Thread Stack** (`-Xss`, default ~512KB-1MB): каждый поток имеет свой стек. Фрейм метода = локальные переменные + operand stack + return address. `StackOverflowError` при переполнении.\n\n**Metaspace** (Java 8+): метаданные классов в native memory. Нет фиксированного лимита без `-XX:MaxMetaspaceSize` — может съесть всю native memory. PermGen был ограничен → OOM: PermGen space.\n\n**Code Cache**: JIT-код. При переполнении JIT отключается — резкая деградация. `-XX:ReservedCodeCacheSize`.\n\n**Off-heap**: `ByteBuffer.allocateDirect()` — вне GC, нужно явно освобождать или через Cleaner.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что хранится в Object Header?",
+        "answer": "Заголовок объекта (12-16 байт): Mark Word (8 байт — hashCode, GC age, lock state, GC bits) + Klass Pointer (4 или 8 байт — указатель на метаданные класса). Mark Word меняется в зависимости от состояния: neutral, biased, thin lock, fat lock, GC marking. Размер можно измерить через java.lang.instrument или jol-core (Java Object Layout)."
+      },
+      {
+        "question": "Как -Xss влияет на Virtual Threads?",
+        "answer": "Для Virtual Threads `-Xss` не применяется — их стек heap-allocated и растёт динамически от нескольких сотен байт. Platform threads (OS threads) по-прежнему используют `-Xss`. Carrier threads для VT — обычные platform threads, их стек ограничен `-Xss`. Поэтому при миллионах Virtual Threads экономия памяти достигается за счёт отсутствия фиксированных OS-стеков."
+      }
+    ],
+    "tags": ["jvm", "memory", "metaspace", "heap"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что такое JIT-компиляция в Java и что делает C2-компилятор, чего не делает C1?",
+    "referenceAnswer": "C2 (server compiler) выполняет агрессивную оптимизацию горячего кода: escape analysis, scalar replacement, lock elision, aggressive inlining, loop unrolling. C1 (client compiler) — быстрее компилирует с базовыми оптимизациями. Tiered compilation (Java 8+): C1 с profiling → C2 на горячих методах.",
+    "explanation": "## JIT-компиляция: уровни и оптимизации\n\n**Tiered Compilation (default Java 8+):**\n- Level 0: интерпретатор.\n- Level 1-2: C1 (быстрая компиляция, базовые оптимизации).\n- Level 3: C1 + profiling (сбор информации о типах, ветвях).\n- Level 4: C2 (агрессивная оптимизация на основе профиля).\n\n**Горячий метод** (>10 000 вызовов) → уровень 4.\n\n**C2 оптимизации:**\n\n```java\n// Inlining — тело вызываемого метода вставляется на место:\n// Оригинал:\nint r = add(a, b);  // вызов\n// После inlining:\nint r = a + b;  // нет overhead вызова, открывает путь дальнейших оптимизаций\n\n// Escape Analysis + Scalar Replacement:\npublic int sumCoords(int x, int y) {\n    Point p = new Point(x, y); // не уходит из метода\n    return p.x + p.y; // → просто x + y, объект не создаётся в heap!\n}\n\n// Lock Elision:\nStringBuilder sb = new StringBuilder(); // не разделяется\nsynchronized (sb) { sb.append(\"x\"); }   // lock удаляется\n```\n\n**Deoptimization**: если предположение нарушается (загружен новый подкласс) — возврат к интерпретатору.",
+    "options": [
+      { "id": "f1", "text": "C1 и C2 делают одно и то же, только C2 быстрее компилирует", "correct": false },
+      { "id": "f2", "text": "C2 выполняет escape analysis, scalar replacement, aggressive inlining; C1 — нет", "correct": true },
+      { "id": "f3", "text": "C2 только компилирует нативный код, а оптимизации — задача C1", "correct": false },
+      { "id": "f4", "text": "C2 используется для интерпретации, C1 — для компиляции", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Почему нельзя писать бенчмарки без JMH?",
+        "answer": "Без JMH результаты бесполезны: 1) JIT-warmup — первые итерации медленнее, нужна прогревка; 2) Dead code elimination — если результат не используется, JIT выкидывает вычисление целиком; 3) Constant folding — JIT может вычислить константное выражение заранее; 4) OSR (On-Stack Replacement) — JIT компилирует горячий цикл прямо «на ходу», что искажает timing. JMH решает все эти проблемы через @Warmup, @Blackhole и fork."
+      },
+      {
+        "question": "Что такое On-Stack Replacement (OSR)?",
+        "answer": "OSR — механизм, позволяющий JIT заменить интерпретируемый код скомпилированным прямо во время выполнения цикла, без ожидания возврата из метода. Если метод содержит долгий горячий цикл, JIT не ждёт следующего вызова — компилирует и переключается «на лету». OSR код немного менее оптимален чем обычный JIT (нет inlining в точке входа цикла)."
+      }
+    ],
+    "tags": ["jvm", "jit", "performance", "optimization"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как выбрать GC для production сервиса? Критерии выбора между G1, ZGC, Parallel GC.",
+    "referenceAnswer": "Зависит от SLA: throughput-ориентированные batch-задачи → Parallel GC. Online API с heap <50 ГБ и p99 <200 мс → G1. Жёсткие требования latency (<10 мс) или heap >50 ГБ → ZGC/Shenandoah. Java 21: ZGC Generational — лучший баланс latency/throughput. Метод: измерять GC паузы в staging перед выбором.",
+    "explanation": "## Выбор GC для production\n\n**Дерево решений:**\n\n| Критерий | GC |\n|---|---|\n| Batch, throughput важнее latency | Parallel GC |\n| Online API, heap 6–50 ГБ, p99 <200 мс | G1 (default) |\n| p99 <10 мс или heap >50 ГБ | ZGC |\n| Java 21, лучший баланс | ZGC Generational |\n\n```bash\n# G1 — настройка:\n-XX:+UseG1GC\n-XX:MaxGCPauseMillis=200\n-XX:G1HeapRegionSize=16m\n-XX:InitiatingHeapOccupancyPercent=45\n\n# ZGC:\n-XX:+UseZGC\n-XX:SoftMaxHeapSize=8g\n\n# ZGC Generational (Java 21):\n-XX:+UseZGC -XX:+ZGenerational\n\n# GC logging обязательно:\n-Xlog:gc*:file=gc.log:time,level,tags\n```\n\n**Trade-offs:**\n- G1: хороший throughput, паузы зависят от размера heap (~200 мс при 16 ГБ).\n- ZGC: паузы <1 мс независимо от heap, throughput на ~5-15% хуже G1.\n- Parallel: максимальный throughput, большие STW паузы.\n\n**Важно:** ZGC Generational (Java 21) объединяет плюсы: низкие паузы + лучший throughput за счёт generational hypothesis.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что такое GC ergonomics и как G1 автоматически тюнит себя?",
+        "answer": "GC ergonomics — автоматическая адаптация параметров GC на основе наблюдаемого поведения. G1 адаптирует: количество Eden-регионов (по паузам), IHOP (InitiatingHeapOccupancyPercent — когда начинать concurrent mark), выбор регионов для Mixed GC. G1 учится укладываться в MaxGCPauseMillis: если паузы слишком длинные — уменьшает объём работы, если слишком короткие — увеличивает. Ручной тюнинг обычно не нужен — сначала дай ergonomics поработать, потом корректируй."
+      },
+      {
+        "question": "Как проводить нагрузочное тестирование с учётом GC?",
+        "answer": "1) Тест должен идти достаточно долго (>5-10 минут) — GC в production работает по-другому после прогрева. 2) Включить GC logging и анализировать паузы, allocation rate, promotion rate. 3) Следить за coordinated omission: если тест отправляет запросы с фиксированным RPS, а сервер «встал» из-за GC — запросы накапливаются, это не отражает реальную нагрузку. Используй HDR Histogram и Gatling/wrk с proper concurrency model. 4) Проверить p99/p999, не только среднее."
+      }
+    ],
+    "tags": ["gc", "jvm", "performance", "architecture"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Lambdas и functional interfaces: как работают под капотом? Чем лямбда отличается от анонимного класса?",
+    "referenceAnswer": "Lambda — не анонимный класс. Компилятор генерирует invokedynamic инструкцию. При первом вызове LambdaMetafactory генерирует реализацию интерфейса через ASM — один раз. Без захвата переменных — лямбда-объект создаётся один раз. С захватом — объект создаётся при каждом вызове захватывающего кода.",
+    "explanation": "## Lambdas под капотом\n\n**Механизм invokedynamic:**\n```\nкомпилятор → invokedynamic инструкция\nJVM (первый вызов) → LambdaMetafactory.metafactory()\n→ ASM генерирует класс → кэширует реализацию\nПовторные вызовы → используют кэш\n```\n\nПреимущества перед анонимным классом: нет отдельного `.class` файла, JVM оптимизирует под вызов, меньше overhead.\n\n```java\n// Functional interfaces из java.util.function:\nFunction<T, R>    f = t -> ...;   // apply()\nConsumer<T>       c = t -> {};    // accept(), returns void\nSupplier<T>       s = () -> ...;  // get(), no args\nPredicate<T>      p = t -> true;  // test(), returns boolean\nBinaryOperator<T> b = (a,b) -> a; // (T,T)->T\n\n// Composing:\nFunction<String,String> upper = String::toUpperCase;\nFunction<String,Integer> len = String::length;\n// upper.andThen(len) — нельзя (типы разные)\n// Predicate composition:\nPredicate<String> notEmpty = Predicate.not(String::isEmpty);\nPredicate<String> longEnough = s -> s.length() > 5;\nPredicate<String> both = notEmpty.and(longEnough);\n```\n\n**Захват переменных:**\n```java\nString prefix = \"Hi\"; // effectively final\nFunction<String,String> greet = name -> prefix + \" \" + name; // OK\n// prefix = \"Hello\"; // ОШИБКА — нарушает effectively final\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Почему лямбда без захвата не создаёт объект при каждом вызове?",
+        "answer": "Если лямбда не захватывает переменные из внешнего скоупа, LambdaMetafactory создаёт единственный статический экземпляр (singleton) реализующий интерфейс — при каждом вызове возвращается тот же объект. При захвате переменных — новый объект создаётся при каждом выполнении кода, захватывающего переменные (чтобы зафиксировать значения). Это объясняет, почему лямбды с захватом при интенсивном использовании создают GC-давление."
+      },
+      {
+        "question": "Что такое SAM (Single Abstract Method) conversion?",
+        "answer": "SAM conversion — автоматическое создание реализации функционального интерфейса из лямбды или method reference. Функциональный интерфейс должен иметь ровно один абстрактный метод (может иметь default и static методы). Аннотация @FunctionalInterface необязательна, но полезна — компилятор проверит SAM-условие. Kotlin SAM conversion работает так же, плюс поддерживает Kotlin function types."
+      }
+    ],
+    "tags": ["java8", "lambda", "functional", "jvm"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что выведет следующий код со Stream API?\n```java\nList<Integer> result = Stream.of(1, 2, 3, 4, 5)\n    .filter(n -> { System.out.print(n + \"f \"); return n % 2 == 0; })\n    .map(n -> { System.out.print(n + \"m \"); return n * 10; })\n    .collect(Collectors.toList());\n```",
+    "referenceAnswer": "Вывод: 1f 2f 2m 3f 4f 4m 5f. Stream обрабатывает элементы вертикально (один за другим через весь pipeline), а не горизонтально (сначала все filter, потом все map).",
+    "explanation": "## Stream API: lazy evaluation и вертикальная обработка\n\nStream обрабатывает элементы **вертикально** (pull model): каждый элемент проходит весь pipeline перед переходом к следующему.\n\n```\nЭлемент 1: filter(1) → \"1f \" → false → стоп\nЭлемент 2: filter(2) → \"2f \" → true → map(2) → \"2m \"\nЭлемент 3: filter(3) → \"3f \" → false → стоп\nЭлемент 4: filter(4) → \"4f \" → true → map(4) → \"4m \"\nЭлемент 5: filter(5) → \"5f \" → false → стоп\nРезультат: [20, 40]\nВывод: 1f 2f 2m 3f 4f 4m 5f\n```\n\nЭто важно для short-circuit операций:\n```java\nOptional<Integer> first = Stream.iterate(1, n -> n+1)\n    .filter(n -> n % 17 == 0)\n    .findFirst(); // остановится на 17, не обойдёт бесконечный поток\n```\n\n**Ошибка:** попытка переиспользовать Stream:\n```java\nStream<String> s = list.stream();\ns.forEach(System.out::println);\ns.forEach(System.out::println); // IllegalStateException!\n```",
+    "options": [
+      { "id": "g1", "text": "1f 3f 5f 2f 4f 2m 4m (сначала все filter, потом все map)", "correct": false },
+      { "id": "g2", "text": "1f 2f 2m 3f 4f 4m 5f (вертикальная обработка)", "correct": true },
+      { "id": "g3", "text": "2f 2m 4f 4m (filter пропускает нечётные без печати)", "correct": false },
+      { "id": "g4", "text": "Ничего не выведет, Stream lazy — нет терминальной операции", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Когда НЕ стоит использовать parallelStream?",
+        "answer": "1) Малый размер данных — overhead разбиения и join > выигрыш. 2) Операции с side effects (non-thread-safe). 3) IO-bound — ForkJoinPool.commonPool() не для IO-операций. 4) `limit()` с `ordered` параллельным stream — вынуждает синхронизацию, может быть медленнее sequential. 5) Источник не разбивается эффективно (LinkedList, Iterator). Измеряй с JMH прежде чем применять."
+      },
+      {
+        "question": "В чём разница между reduce и collect в Stream?",
+        "answer": "`reduce` — иммутабельная свёртка: BinaryOperator объединяет элементы в единое значение. Не подходит для накопления в мутабельный контейнер (создаёт объект на каждый шаг). `collect` — мутабельная редукция: Collector создаёт контейнер, добавляет элементы, объединяет при параллельной обработке. `Collectors.toList()`, `groupingBy`, `joining` — collect. `reduce(0, Integer::sum)` — reduce. Для параллельных потоков collect с Collector эффективнее."
+      }
+    ],
+    "tags": ["java8", "streams", "lambda"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Records, Sealed Classes, Pattern Matching for Switch (Java 16-21): как изменяют подход к моделированию данных?",
+    "referenceAnswer": "Records — immutable data classes (компилятор генерирует конструктор, геттеры без get-префикса, equals, hashCode, toString). Sealed — ограничивают иерархию (permits), компилятор проверяет exhaustiveness в switch. Pattern matching for switch (Java 21) + sealed = полноценный ADT с проверкой компилятора без default.",
+    "explanation": "## Records + Sealed + Pattern Matching\n\n**Records (Java 16):**\n```java\npublic record Point(double x, double y) {\n    // Compact constructor (валидация):\n    Point {\n        if (x < 0) throw new IllegalArgumentException();\n    }\n    // Дополнительные методы:\n    public double distanceTo(Point other) {\n        return Math.hypot(x - other.x, y - other.y);\n    }\n}\nPoint p = new Point(1.0, 2.0);\np.x(); // геттер без get-префикса\n```\n\n**Sealed (Java 17):**\n```java\npublic sealed interface Shape permits Circle, Rectangle, Triangle {}\npublic record Circle(double radius) implements Shape {}\npublic record Rectangle(double w, double h) implements Shape {}\npublic record Triangle(double base, double height) implements Shape {}\n```\n\n**Pattern Matching for Switch (Java 21):**\n```java\ndouble area = switch (shape) {\n    case Circle c    -> Math.PI * c.radius() * c.radius();\n    case Rectangle r -> r.w() * r.h();\n    case Triangle t  -> 0.5 * t.base() * t.height();\n    // no default — exhaustive! Компилятор проверяет\n};\n\n// Guarded patterns:\nString desc = switch (shape) {\n    case Circle c when c.radius() > 100 -> \"large circle\";\n    case Circle c -> \"small circle\";\n    case Rectangle r -> \"rectangle\";\n    case Triangle t -> \"triangle\";\n};\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Чем records лучше Lombok @Value?",
+        "answer": "Records — языковая конструкция: компилятор понимает их напрямую, IDE поддерживает без плагинов, рефлексия видит компоненты через getRecordComponents(), работают в pattern matching. Lombok @Value — annotation processing: требует настройки компилятора, иногда конфликтует с другими инструментами, не интегрирован с pattern matching. Главное: records нельзя расширять и нельзя добавить instance fields — это ограничение, но и гарантия immutability."
+      },
+      {
+        "question": "Как sealed классы моделируют ADT (Algebraic Data Types)?",
+        "answer": "ADT — тип, который является одним из конечного набора вариантов (sum type). Sealed + records: `sealed interface Result<T> permits Success, Failure`, где `record Success<T>(T value)` и `record Failure(String error)`. Pattern matching в switch позволяет exhaustive обработку без default и instanceof-цепочек. Это функциональный стиль в Java: Kotlin sealed class, Scala case class делают то же самое."
+      }
+    ],
+    "tags": ["java16", "java17", "java21", "records", "sealed", "pattern-matching"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Какое утверждение про Java Platform Module System (JPMS) является ВЕРНЫМ?",
+    "referenceAnswer": "Без директивы exports пакет не виден другим модулям, даже если класс public. exports открывает для компиляции, opens — для рефлексии. Неименованный модуль (unnamed module) имеет доступ ко всем модулям — для обратной совместимости classpath.",
+    "explanation": "## JPMS (Java 9 Module System)\n\n```java\n// module-info.java\nmodule com.example.myapp {\n    requires java.sql;                  // зависимость\n    requires transitive java.logging;   // транзитивная — передаётся потребителям\n\n    exports com.example.api;            // публичное API (compile + runtime)\n    exports com.example.impl to com.example.tests; // только конкретному\n\n    opens com.example.model;            // для рефлексии (Jackson, JPA)\n    opens com.example.dto to jackson.databind; // только jackson\n\n    uses com.example.spi.Plugin;        // ServiceLoader consumer\n    provides com.example.spi.Plugin with com.example.impl.MyPlugin;\n}\n```\n\n**Разница exports vs opens:**\n- `exports` — пакет виден для компиляции и обычного вызова.\n- `opens` — пакет виден для рефлексии (`getDeclaredFields()`, `setAccessible(true)`).\n\n**Strong encapsulation:** без `exports` — public класс недоступен извне модуля.\n\n**Unnamed module** (classpath) имеет read-доступ ко всем named modules — обратная совместимость.",
+    "options": [
+      { "id": "h1", "text": "exports делает пакет доступным для рефлексии", "correct": false },
+      { "id": "h2", "text": "Без exports — public класс недоступен другим модулям", "correct": true },
+      { "id": "h3", "text": "module-info.java необходим для запуска любого Java 9+ приложения", "correct": false },
+      { "id": "h4", "text": "requires static означает, что зависимость транзитивная", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Почему Spring Framework перешёл на JPMS только в Spring 6?",
+        "answer": "Spring активно использует рефлексию для DI, AOP, и сканирования аннотаций. JPMS требует opens для каждого пакета, к которому нужна рефлексия. До Spring 6 это создавало слишком много boilerplate для пользователей. Spring 6 + Spring Boot 3 требуют Java 17 и аккуратно объявляют opens в своих модулях. Пользователям всё ещё нужны --add-opens для приложений, не использующих module-info."
+      },
+      {
+        "question": "Что такое automatic module и чем он отличается от named module?",
+        "answer": "Automatic module — jar без module-info.java на module path. JVM автоматически создаёт модуль: имя = имя jar-файла (с заменой символов), экспортирует все пакеты, читает все другие модули. Это позволяет постепенно мигрировать: модульный код может зависеть от немодульных библиотек через automatic modules. Named module — явный module-info.java с декларированными зависимостями."
+      }
+    ],
+    "tags": ["java9", "modules", "jpms", "architecture"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Когда реактивный стек (WebFlux/Reactor) оправдан, а когда лучше классический Spring MVC? Как Virtual Threads меняют ответ?",
+    "referenceAnswer": "WebFlux оправдан: тысячи concurrent медленных IO запросов, backpressure (Flux), SSE/WebSocket, streaming. Spring MVC проще: JDBC (R2DBC не всегда возможен), меньший когнитивный overhead. С Virtual Threads Java 21 классический стек масштабируется как реактивный для IO-bound — без сложности Mono/Flux. WebFlux остаётся для backpressure и Reactor операторов.",
+    "explanation": "## WebFlux vs Spring MVC vs Virtual Threads\n\n**Классический (сервлетный) стек:** поток на запрос. При блокирующем IO поток простаивает. Лимит ~200 потоков Tomcat.\n\n**WebFlux (Reactor):** event loop + Mono/Flux. Неблокирующий IO. Масштабируется лучше при тысячах concurrent медленных запросов.\n\n**Когда WebFlux:**\n- Тысячи SSE/WebSocket/long-polling клиентов.\n- Backpressure: `Flux` контролирует скорость producer/consumer.\n- Streaming больших данных.\n\n**Проблемы WebFlux:**\n```java\n// НЕЛЬЗЯ: блокирующий код в event loop\nMono<String> data = Mono.fromSupplier(() -> jdbcTemplate.query(...)); // парализует поток!\n// Нужно:\nMono<String> data = Mono.fromSupplier(() -> jdbcTemplate.query(...))\n    .subscribeOn(Schedulers.boundedElastic());\n```\n\n**Virtual Threads (Java 21):**\n```java\n// application.properties:\nspring.threads.virtual.enabled=true\n// → Spring MVC + Tomcat используют virtual threads\n// Блокирующий IO не расходует OS threads!\n// Большинство IO-bound кейсов = классический + VT\n```\n\nWebFlux остаётся для: backpressure, Reactor операторов, функциональной композиции потоков.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что такое backpressure в Project Reactor?",
+        "answer": "Backpressure — механизм управления скоростью: downstream subscriber сообщает upstream publisher, сколько элементов готов принять (`request(n)`). Если consumer медленный, producer приостанавливается. Стратегии: `onBackpressureBuffer()` (буферизация), `onBackpressureDrop()` (отбросить), `onBackpressureLatest()` (только последнее). Это предотвращает OOM при быстром producer. В классическом стеке backpressure не поддерживается — клиент просто получает 503 или ждёт в очереди."
+      },
+      {
+        "question": "Почему JDBC несовместим с реактивным стеком без R2DBC?",
+        "answer": "JDBC — блокирующий API: методы типа `ResultSet.next()` блокируют поток до получения ответа от БД. В реактивном стеке блокировка event loop потока парализует обработку всех запросов. R2DBC — реактивный драйвер БД: возвращает Publisher вместо блокировки. Но R2DBC поддерживают не все БД и не все функции (stored procedures, complex types). Альтернатива без R2DBC: перенести JDBC-вызовы на `Schedulers.boundedElastic()`, но это теряет часть преимуществ реактива."
+      }
+    ],
+    "tags": ["spring", "webflux", "reactive", "virtual-threads", "architecture"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "ThreadLocal: применение и подводные камни в thread pool среде. Как правильно убирать значения?",
+    "referenceAnswer": "ThreadLocal хранит per-thread значения в Thread.threadLocals (ThreadLocalMap с weak-key). В thread pool потоки живут долго: значение из предыдущей задачи видно следующей. Обязательно threadLocal.remove() в finally после каждой задачи. ClassLoader leak: если значение держит ссылку на ClassLoader — GC не соберёт при undeploy.",
+    "explanation": "## ThreadLocal: использование и подводные камни\n\n```java\n// Классический пример: thread-unsafe объект per-thread\nprivate static final ThreadLocal<SimpleDateFormat> DATE_FORMAT =\n    ThreadLocal.withInitial(() -> new SimpleDateFormat(\"yyyy-MM-dd\"));\n\n// В каждом потоке — своя копия, нет синхронизации\nString date = DATE_FORMAT.get().format(new Date());\n```\n\n**Применения:** MDC (SLF4J), SecurityContext (Spring Security), транзакционный контекст.\n\n**Подводный камень — thread pool:**\n```java\nexecutor.submit(() -> {\n    threadLocal.set(new BigObject()); // установили значение\n    doWork();\n    // ЗАБЫЛИ REMOVE!\n    // Поток вернулся в пул — BigObject жив навсегда!\n});\n\n// ПРАВИЛЬНО:\nexecutor.submit(() -> {\n    threadLocal.set(new BigObject());\n    try {\n        doWork();\n    } finally {\n        threadLocal.remove(); // ОБЯЗАТЕЛЬНО!\n    }\n});\n```\n\n**ClassLoader leak при undeploy:**\nЕсли ThreadLocal хранит объект, держащий ссылку на ClassLoader webapp — при undeploy ClassLoader не GC'd → OOM: Metaspace.\n\n**Java 21 альтернатива:** `ScopedValue` — иммутабельный, no cleanup, работает с VT.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Почему ThreadLocalMap использует WeakReference для ключей?",
+        "answer": "ThreadLocal как ключ хранится через WeakReference в ThreadLocalMap. Если ThreadLocal-переменная (статическое поле) обнуляется или GC'd, WeakReference даёт GC собрать ключ. Записи с null-ключами (stale entries) очищаются лениво при set/get/remove. Без WeakReference: ThreadLocal мог бы удерживаться живым потоком бесконечно. Проблема: stale entries накапливаются до очередного set/get — ещё одна причина явно вызывать remove()."
+      },
+      {
+        "question": "Как MDC в SLF4J использует ThreadLocal и какие проблемы с CompletableFuture?",
+        "answer": "MDC (Mapped Diagnostic Context) хранит контекст трассировки (requestId, userId) в ThreadLocal. При передаче задачи в CompletableFuture или ExecutorService — другой поток, его ThreadLocal пуст: MDC-контекст теряется. Решения: 1) Spring MDCTaskDecorator — оборачивает задачи с сохранением MDC; 2) явно захватить MDC.getCopyOfContextMap() до submitAsync и восстановить внутри; 3) Micrometer Observation API — современная замена MDC, интегрирована с VT."
+      }
+    ],
+    "tags": ["concurrency", "threadlocal", "memory", "thread-pool"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Что такое class loading delegation model и почему Tomcat её нарушает?",
+    "referenceAnswer": "Parent delegation: каждый ClassLoader сначала делегирует загрузку родителю. Обеспечивает безопасность (нельзя подменить java.lang.String) и уникальность. Tomcat нарушает delegation для изоляции webapp: каждый webapp имеет свой ClassLoader с приоритетом над родителем — позволяет разным webapp использовать разные версии одной библиотеки.",
+    "explanation": "## Class Loading Delegation Model\n\n**Иерархия ClassLoader:**\n```\nBootstrap (rt.jar, java.lang.*) — native, нет родителя\n    ↑\nPlatform (Java 9+, бывший Extension)\n    ↑\nApplication (classpath/modulepath)\n    ↑\nCustom (Tomcat, OSGi, Spring DevTools)\n```\n\n**Parent Delegation:**\n```java\nprotected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {\n    // 1. Проверить кэш\n    Class<?> c = findLoadedClass(name);\n    if (c == null) {\n        try {\n            c = parent.loadClass(name); // 2. Делегировать родителю\n        } catch (ClassNotFoundException e) {\n            c = findClass(name); // 3. Загрузить самому только если родитель не нашёл\n        }\n    }\n    return c;\n}\n```\n\nБезопасность: `java.lang.String` всегда загружается Bootstrap — нельзя подменить.\n\n**Tomcat нарушает delegation (инверсия):**\nWebapp ClassLoader сначала ищет класс у себя (WEB-INF/lib, WEB-INF/classes), затем делегирует родителю. Это изолирует webapp — разные версии Jackson в разных приложениях.\n\n**Динамическая загрузка:**\n```java\nClass<?> clazz = Class.forName(\"com.plugin.Impl\", true, customClassLoader);\n```",
+    "options": [
+      { "id": "i1", "text": "Tomcat нарушает delegation ради производительности — кэшировать классы быстрее", "correct": false },
+      { "id": "i2", "text": "Tomcat нарушает delegation для изоляции webapp: каждый webapp ищет классы у себя первым", "correct": true },
+      { "id": "i3", "text": "Tomcat нарушает delegation для загрузки системных классов быстрее Bootstrap", "correct": false },
+      { "id": "i4", "text": "Parent delegation не является стандартом — каждый ClassLoader реализует как хочет", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что такое ClassLoader leak при hot redeploy?",
+        "answer": "При undeploy webapp Tomcat выгружает WebApp ClassLoader. Если что-то в JVM держит ссылку на класс из этого ClassLoader (static поле, ThreadLocal, JDBC driver registered в DriverManager), ClassLoader не может быть GC'd. Metaspace накапливает мёртвые ClassLoader — со временем OOM: Metaspace. Диагностика: Eclipse MAT, искать экземпляры ClassLoader в heap dump. Решение: явный deregistration (JDBC DriverManager.deregisterDriver()) при undeploy."
+      },
+      {
+        "question": "Почему instanceof может вернуть false для одного class name из разных ClassLoader?",
+        "answer": "Класс идентифицируется парой (ClassLoader, FQN). Два класса с одинаковым именем, загруженные разными ClassLoader — разные типы. `obj instanceof MyClass` вернёт false, если obj загружен одним ClassLoader, а MyClass — другим. Это классическая проблема в OSGi и plugin-системах. Решение: убедиться что один ClassLoader отвечает за «общий» тип, или использовать рефлексию через имя метода."
+      }
+    ],
+    "tags": ["jvm", "classloader", "architecture"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как работает ForkJoinPool и work stealing? Чем отличается от обычного ThreadPoolExecutor?",
+    "referenceAnswer": "ForkJoinPool: каждый поток имеет свою deque задач, берёт из головы (LIFO), крадёт чужие задачи с хвоста (FIFO). Предназначен для divide-and-conquer рекурсивных задач. ThreadPoolExecutor — общая очередь, all threads compete. ForkJoinPool.commonPool() используется parallel streams и CompletableFuture без executor. IO-blocking задачи парализуют commonPool — нужен ManagedBlocker или отдельный executor.",
+    "explanation": "## ForkJoinPool и Work Stealing\n\n**Принцип Work Stealing:**\n- Каждый поток — своя deque задач.\n- Поток берёт из **головы** своей deque (LIFO — локальность).\n- Простаивающий поток **крадёт** с **хвоста** чужой deque (FIFO — fair).\n- Минимальная конкуренция при взаимодействии.\n\n```java\n// RecursiveTask — divide and conquer:\nclass SumTask extends RecursiveTask<Long> {\n    private static final int THRESHOLD = 1000;\n    private final long[] arr;\n    private final int from, to;\n\n    @Override\n    protected Long compute() {\n        if (to - from <= THRESHOLD) {\n            long sum = 0;\n            for (int i = from; i < to; i++) sum += arr[i];\n            return sum;\n        }\n        int mid = (from + to) / 2;\n        SumTask left = new SumTask(arr, from, mid);\n        SumTask right = new SumTask(arr, mid, to);\n        left.fork();                 // асинхронно запустить левую\n        long rightResult = right.compute(); // правую — в текущем потоке\n        return left.join() + rightResult;   // дождаться левой\n    }\n}\n\nlong result = ForkJoinPool.commonPool().invoke(new SumTask(arr, 0, arr.length));\n```\n\n**commonPool:** shared для parallel streams, CF без executor. Parallelism = CPU_cores - 1.\n\n**Blocking task в commonPool — проблема:** поток заблокирован, пул деградирует. Решение: `ManagedBlocker` или отдельный executor для IO.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Почему parallelStream иногда медленнее последовательного?",
+        "answer": "Overhead разбиения (Spliterator.trySplit()), создания задач ForkJoinPool и объединения результатов (join) может превышать выигрыш от параллельности. Для малых коллекций (<1000 элементов), дешёвых операций или неэффективно разбиваемых источников (LinkedList, Iterator) — sequential stream быстрее. Также `ordered` + `limit()` на parallel stream вынуждает синхронизацию. Всегда измеряй с JMH."
+      },
+      {
+        "question": "Как настроить parallelism commonPool?",
+        "answer": "Через системное свойство: `-Djava.util.concurrent.ForkJoinPool.common.parallelism=N`. По умолчанию N = Runtime.getRuntime().availableProcessors() - 1. Или создать свой ForkJoinPool: `ForkJoinPool customPool = new ForkJoinPool(4); customPool.submit(() -> list.parallelStream().map(...).collect(...)).get()`. Свой пул изолирует parallel stream от commonPool — не влияет на другие части приложения."
+      }
+    ],
+    "tags": ["concurrency", "forkjoin", "parallel", "performance"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Какой паттерн thread pool sizing ВЕРЕН для IO-bound Java-сервиса?",
+    "referenceAnswer": "Для IO-bound: threads = CPU_cores * (1 + W/C), где W — время ожидания IO, C — время CPU. При W >> C (например, 100 мс IO, 1 мс CPU) → CPU_cores * 100. Для CPU-bound: threads = CPU_cores + 1.",
+    "explanation": "## Thread Pool Sizing\n\n**Формула для IO-bound:**\n```\noptimal_threads = CPU_cores * (1 + wait_time / compute_time)\n```\n\nПример: 8 ядер, IO 100 мс, CPU 1 мс:\n```\n8 * (1 + 100/1) = 8 * 101 ≈ 808 потоков\n```\n\n**CPU-bound:** `threads = CPU_cores + 1` (один запасной на случай page fault).\n\n**Практика с ThreadPoolExecutor:**\n```java\nThreadPoolExecutor executor = new ThreadPoolExecutor(\n    corePoolSize,        // постоянно живущие потоки\n    maximumPoolSize,     // максимум под пиковую нагрузку\n    60L, TimeUnit.SECONDS,      // keepAliveTime для extra\n    new LinkedBlockingQueue<>(1000), // ОБЯЗАТЕЛЬНО с лимитом!\n    new ThreadPoolExecutor.CallerRunsPolicy() // backpressure\n);\n```\n\n**Проблемы Executors factory методов:**\n- `newCachedThreadPool()` — неограниченный рост потоков → OOM.\n- `newFixedThreadPool(n)` — `LinkedBlockingQueue` без лимита → OOM по задачам.\n\n**С Virtual Threads (Java 21):** `Executors.newVirtualThreadPerTaskExecutor()` — OS sizing не нужен, JVM управляет.",
+    "options": [
+      { "id": "j1", "text": "threads = CPU_cores + 1 для любых задач", "correct": false },
+      { "id": "j2", "text": "threads = CPU_cores * (1 + wait_time/compute_time) для IO-bound", "correct": true },
+      { "id": "j3", "text": "threads = CPU_cores / 2 чтобы оставить ресурсы для GC", "correct": false },
+      { "id": "j4", "text": "Число потоков не имеет значения — используй newCachedThreadPool()", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что делает CallerRunsPolicy и почему это natural backpressure?",
+        "answer": "CallerRunsPolicy — при переполнении очереди задача выполняется в потоке вызывающего (caller). Это замедляет producer: он занят выполнением задачи и не может добавлять новые. В HTTP-сервере это означает, что Tomcat-поток, принимающий запросы, начинает обрабатывать задачи — приём новых запросов замедляется. Это естественная backpressure без потери задач (в отличие от DiscardPolicy)."
+      },
+      {
+        "question": "Как правильно завершить ThreadPoolExecutor?",
+        "answer": "`executor.shutdown()` — перестаёт принимать новые задачи, дожидается завершения текущих. `awaitTermination(60, SECONDS)` — ждёт завершения до таймаута. Если таймаут истёк — `shutdownNow()` (отправляет interrupt всем потокам, возвращает список незавершённых задач). Паттерн: `shutdown()` → `awaitTermination()` → если false → `shutdownNow()`. Без явного завершения потоки пула не daemon — JVM не выйдет."
+      }
+    ],
+    "tags": ["concurrency", "thread-pool", "performance", "architecture"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как оценить необходимость и провести миграцию с Java 11 на Java 21? Какие риски и что даёт?",
+    "referenceAnswer": "Java 21 даёт: Virtual Threads (революция IO-bound), Pattern Matching + Sealed, Record Patterns, ZGC Generational. Риски: удалённые API (Thread.stop/suspend, finalize), закрытые sun.* через --add-opens, требования к зависимостям (Spring Boot 3+, Byte Buddy 1.14+). Стратегия: обновить зависимости сначала, запустить тесты с --illegal-access=deny, исправить add-opens предупреждения.",
+    "explanation": "## Миграция Java 11 → Java 21\n\n**Что даёт Java 21 (LTS):**\n- **Virtual Threads** — thread-per-request при тысячах конкурентных запросов.\n- **Pattern Matching for Switch** — exhaustive matching с sealed.\n- **Record Patterns** — деструктуризация record в switch/instanceof.\n- **ZGC Generational** — лучший throughput + <1 мс паузы.\n- **Sequenced Collections** — `getFirst()`, `getLast()`, `reversed()`.\n- **String Templates** (preview) — типобезопасные строки.\n\n**Риски и Breaking Changes:**\n```java\n// Удалено:\nthread.stop();    // → interrupt() + volatile flag\nthread.suspend(); // нет безопасной замены\nsuper.finalize(); // → Cleaner API\n\n// Закрыто:\nsun.misc.Unsafe // некоторые методы — нужны --add-opens\n```\n\n**Стратегия миграции:**\n```bash\n# 1. Обновить зависимости:\n#    Spring Boot 2 → Spring Boot 3 (требует Java 17+)\n#    Byte Buddy 1.12+ → 1.14+\n#    cglib → нативный Spring proxy\n\n# 2. Запустить тесты с новой JVM:\njava -XX:+IllegalAccessWarning ... # найти --add-opens нужды\n\n# 3. Включить VT:\n# spring.threads.virtual.enabled=true\n```\n\n**Приоритет фич:** VT даёт наибольший ROI для IO-bound сервисов без рефакторинга.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как Project Amber (records, sealed, pattern matching) меняет архитектурный стиль Java?",
+        "answer": "Project Amber движет Java к более функциональному стилю: data-oriented programming вместо object-oriented. Records — данные без поведения. Sealed — закрытые иерархии. Pattern matching — exhaustive обработка вариантов без instanceof-цепочек. Это приближает Java к Scala, Kotlin, Haskell: sum types, algebraic data types, exhaustive switch. Архитектурно: доменные модели как record + sealed вместо class + inheritance упрощают reasoning."
+      },
+      {
+        "question": "Как Virtual Threads влияют на архитектурное решение «нужен ли микросервис»?",
+        "answer": "Virtual Threads повышают плотность нагрузки на один инстанс: один JVM процесс может обслуживать намного больше конкурентных запросов. Это снижает стимул к микросервисной декомпозиции ради масштабирования. Монолит или модульный монолит с VT может иметь сравнимый throughput с реактивным микросервисным стеком при меньшей сложности операций. Декомпозиция остаётся оправданной по организационным или deployment причинам, но не по причине «нужно больше IO threads»."
+      }
+    ],
+    "tags": ["java21", "migration", "architecture", "virtual-threads"]
+  },
+  {
+    "directionSlug": "java",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какое утверждение про PriorityQueue в Java ВЕРНО?",
+    "referenceAnswer": "PriorityQueue — min-heap на массиве. peek()/element() — O(1). poll()/add() — O(log n). contains()/remove(Object) — O(n). Итерация НЕ даёт отсортированный порядок — только poll() извлекает элементы по приоритету.",
+    "explanation": "## PriorityQueue: устройство и сложности\n\n`PriorityQueue<T>` — бинарная мин-куча в массиве. Родитель `i`, дети `2i+1` и `2i+2`.\n\n**Сложности:**\n- `peek()` → O(1): смотрим `array[0]`.\n- `poll()` → O(log n): извлечь min, последний элемент на вершину, «просеять вниз».\n- `offer()/add()` → O(log n): добавить в конец, «просеять вверх».\n- `contains()/remove(Object)` → O(n): нет индекса, линейный поиск.\n\n```java\nPriorityQueue<Integer> minHeap = new PriorityQueue<>();\nPriorityQueue<Integer> maxHeap = new PriorityQueue<>(Comparator.reverseOrder());\n\n// Кастомный компаратор:\nPriorityQueue<Task> taskQueue = new PriorityQueue<>(\n    Comparator.comparing(Task::getPriority).reversed()\n              .thenComparing(Task::getCreatedAt)\n);\n\n// ЛОВУШКА: итерация не гарантирует порядок!\nPriorityQueue<Integer> pq = new PriorityQueue<>(List.of(3,1,2));\nfor (int x : pq) System.out.print(x + \" \"); // может вывести 1 3 2 (heap order)\n// Для отсортированного вывода — только poll() в цикле\n```\n\n**Применения:** Dijkstra, Top-K элементов, merge K sorted списков, task scheduling.",
+    "options": [
+      { "id": "k1", "text": "Итерация по PriorityQueue всегда даёт отсортированный порядок", "correct": false },
+      { "id": "k2", "text": "peek() — O(1), poll() — O(log n), contains() — O(n)", "correct": true },
+      { "id": "k3", "text": "PriorityQueue реализована как красно-чёрное дерево", "correct": false },
+      { "id": "k4", "text": "poll() и contains() — обе O(log n)", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как найти K наибольших элементов из N эффективно?",
+        "answer": "Используй min-heap размера K: O(N log K). Итерируй по всем N элементам: если элемент больше минимума heap (peek()) — добавь и удали минимум (poll()). В конце heap содержит K наибольших. Альтернатива: QuickSelect (nth_element) — O(N) в среднем, O(N²) в худшем. Для N >> K и стриминга данных min-heap оптимален."
+      },
+      {
+        "question": "Как связаны DelayQueue и ScheduledExecutorService?",
+        "answer": "DelayQueue<Delayed> — PriorityQueue элементов с задержкой: `take()` блокируется до истечения delay первого элемента. ScheduledThreadPoolExecutor внутри использует DelayedWorkQueue (оптимизированную DelayQueue) для хранения задач с расписанием. `scheduleAtFixedRate()` и `scheduleWithFixedDelay()` добавляют задачи с computed delay. После выполнения задача с новым delay возвращается в очередь."
+      }
+    ],
+    "tags": ["collections", "priority-queue", "algorithms"]
+  }
+]

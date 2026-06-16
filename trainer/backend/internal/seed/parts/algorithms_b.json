@@ -1,0 +1,292 @@
+[
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни алгоритм бинарного поиска и его вариации: поиск левой границы (lower_bound) и правой границы (upper_bound).",
+    "referenceAnswer": "Классика: lo=0, hi=n-1, mid=(lo+hi)/2, сходимся к точному значению. Lower bound: hi=n, условие arr[mid]<target → lo=mid+1, else → hi=mid; возвращает первую позицию >= target. Upper bound: arr[mid]<=target → lo=mid+1; возвращает первую позицию > target. Частая ошибка — переполнение при (lo+hi)/2: используй lo+(hi-lo)/2.",
+    "explanation": "## Бинарный поиск: три версии\n\n### Классика — найти точное значение\n\n```java\nint binarySearch(int[] arr, int target) {\n    int lo = 0, hi = arr.length - 1;\n    while (lo <= hi) {\n        int mid = lo + (hi - lo) / 2; // защита от overflow\n        if (arr[mid] == target) return mid;\n        else if (arr[mid] < target) lo = mid + 1;\n        else hi = mid - 1;\n    }\n    return -1;\n}\n```\n\n### Lower Bound — первая позиция >= target\n\n```java\nint lowerBound(int[] arr, int target) {\n    int lo = 0, hi = arr.length; // hi = n, не n-1!\n    while (lo < hi) {            // строгое <\n        int mid = lo + (hi - lo) / 2;\n        if (arr[mid] < target) lo = mid + 1;\n        else hi = mid;\n    }\n    return lo;\n}\n```\n\n### Upper Bound — первая позиция > target\n\n```java\nint upperBound(int[] arr, int target) {\n    int lo = 0, hi = arr.length;\n    while (lo < hi) {\n        int mid = lo + (hi - lo) / 2;\n        if (arr[mid] <= target) lo = mid + 1; // <= вместо <\n        else hi = mid;\n    }\n    return lo;\n}\n// Количество вхождений target: upperBound - lowerBound\n```\n\n```go\n// Go: sort.SearchInts = lowerBound\npos := sort.SearchInts(arr, target)\n```\n\n### Паттерн: бинарный поиск на ответе\n\nЕсли функция монотонна (true/false) — бинарный поиск на диапазоне ответов. Пример: минимальная скорость доставки, минимальные дни для выполнения задач.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как искать в повёрнутом отсортированном массиве?",
+        "answer": "Search in Rotated Array: в каждой итерации одна из половин [lo..mid] или [mid..hi] гарантированно отсортирована. Если nums[lo] <= nums[mid] — левая отсортирована, проверяем: target в [lo..mid] → hi=mid-1, иначе lo=mid+1. Зеркально для правой половины. Time O(log n)."
+      },
+      {
+        "question": "Как применить бинарный поиск на ответе?",
+        "answer": "Пример — Koko Eating Bananas: ищем минимальную скорость k. Функция canFinish(k) монотонна: если можно при k=x, то при k=x+1 тоже. Бинарный поиск на [1, max(piles)]. Предикат: sum(ceil(pile/k)) <= h. O(n log(max_val))."
+      }
+    ],
+    "tags": ["binary-search", "arrays"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Как реализовать LRU Cache с get() и put() за O(1)?",
+    "referenceAnswer": "HashMap для O(1) доступа по ключу + двусвязный список для O(1) удаления и добавления в голову. При get() — перемещаем узел в голову. При put() при заполненности — удаляем хвост (LRU) из списка и HashMap.",
+    "explanation": "## LRU Cache: HashMap + Doubly Linked List\n\n```java\nclass LRUCache {\n    private final int cap;\n    private final Map<Integer, Node> map = new HashMap<>();\n    private final Node head = new Node(0,0), tail = new Node(0,0);\n\n    LRUCache(int capacity) {\n        cap = capacity;\n        head.next = tail; tail.prev = head;\n    }\n\n    public int get(int key) {\n        if (!map.containsKey(key)) return -1;\n        Node n = map.get(key);\n        remove(n); insertFront(n); // MRU\n        return n.val;\n    }\n\n    public void put(int key, int value) {\n        if (map.containsKey(key)) remove(map.get(key));\n        if (map.size() == cap) {\n            Node lru = tail.prev;\n            remove(lru); map.remove(lru.key); // выселяем LRU\n        }\n        Node n = new Node(key, value);\n        insertFront(n); map.put(key, n);\n    }\n\n    private void remove(Node n) {\n        n.prev.next = n.next; n.next.prev = n.prev;\n    }\n    private void insertFront(Node n) {\n        n.next = head.next; n.prev = head;\n        head.next.prev = n; head.next = n;\n    }\n\n    static class Node {\n        int key, val; Node prev, next;\n        Node(int k, int v) { key = k; val = v; }\n    }\n}\n// Time: O(1) get+put, Space: O(capacity)\n```\n\n### Почему LinkedHashMap не достаточен?\n\n`LinkedHashMap` в Java поддерживает порядок вставки или доступа, но при removeEldestEntry() удаление происходит за O(1) амортизированно. Можно использовать как shortcut, но на собеседовании ожидается явная реализация.\n\n### LFU Cache\n\nLFU (Least Frequently Used): нужна двухуровневая структура — Map<freq, DLL> + Map<key, Node>. Сложность O(1), но реализация значительно сложнее.",
+    "options": [
+      { "id": "g1", "text": "Только массив с линейным поиском O(n)", "correct": false },
+      { "id": "g2", "text": "HashMap + двусвязный список — O(1) для обоих операций", "correct": true },
+      { "id": "g3", "text": "TreeMap — O(log n) для всех операций", "correct": false },
+      { "id": "g4", "text": "PriorityQueue + HashMap — O(log n) для put", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Чем LRU отличается от LFU и когда что применять?",
+        "answer": "LRU выселяет самый давно использованный, LFU — наименее часто используемый. LRU лучше для рабочих нагрузок с временной локальностью (недавно использованные данные скоро понадобятся снова — web cache, CPU L1/L2). LFU лучше для устойчивых паттернов доступа (популярный контент стабильно популярен). LFU сложнее реализовать за O(1)."
+      },
+      {
+        "question": "Как адаптировать LRU Cache для distributed системы?",
+        "answer": "В distributed LRU: Redis с TTL как базовый вариант (но не строго LRU — approximated LRU по умолчанию). Для строгого LRU в кластере: каждый узел локальный LRU + consistent hashing для маршрутизации. Invalidation через pub/sub (Ehcache Terracotta). Проблема: cache coherence между узлами требует либо centralized cache (Redis), либо eventual consistency с accept stale reads."
+      }
+    ],
+    "tags": ["cache", "design", "hashmap", "linkedlist"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни задачу Trapping Rain Water двумя подходами: two pointers и prefix max. Какова сложность каждого?",
+    "referenceAnswer": "Prefix max: left_max[i] = max(left_max[i-1], h[i]), аналогично right_max. Вода над i = min(left_max[i], right_max[i]) - h[i]. O(n) время, O(n) память. Two pointers: два указателя слева и справа, двигаем тот, у которого меньше max. O(n) время, O(1) память.",
+    "explanation": "## Trapping Rain Water: два подхода\n\n### Подход 1: Prefix Max — O(n) время, O(n) памяти\n\n```java\npublic int trap(int[] h) {\n    int n = h.length;\n    int[] lmax = new int[n], rmax = new int[n];\n    lmax[0] = h[0];\n    for (int i = 1; i < n; i++) lmax[i] = Math.max(lmax[i-1], h[i]);\n    rmax[n-1] = h[n-1];\n    for (int i = n-2; i >= 0; i--) rmax[i] = Math.max(rmax[i+1], h[i]);\n    int water = 0;\n    for (int i = 0; i < n; i++)\n        water += Math.min(lmax[i], rmax[i]) - h[i];\n    return water;\n}\n```\n\n### Подход 2: Two Pointers — O(n) время, O(1) памяти\n\n```java\npublic int trapTwoPointers(int[] h) {\n    int left = 0, right = h.length - 1;\n    int lmax = 0, rmax = 0, water = 0;\n    while (left < right) {\n        if (h[left] < h[right]) {\n            if (h[left] >= lmax) lmax = h[left];\n            else water += lmax - h[left]; // гарантирован lmax с левой\n            left++;\n        } else {\n            if (h[right] >= rmax) rmax = h[right];\n            else water += rmax - h[right];\n            right--;\n        }\n    }\n    return water;\n}\n```\n\n### Ключевой инсайт Two Pointers\n\nДвигаем указатель с меньшей высотой: если `h[left] < h[right]`, то для позиции left гарантировано существует правая стена >= h[right] > h[left]. Значит, вода ограничена только lmax слева.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как решить задачу с монотонным стеком?",
+        "answer": "Monotonic stack: храним убывающий стек индексов. Когда встречаем высоту больше вершины стека, выталкиваем bottom, вычисляем воду: width = current_i - stack.peek() - 1, height = min(h[current], h[stack.peek()]) - h[bottom]. Добавляем ширина * высота. O(n) время и O(n) память. Three approaches, same O(n) — two pointers предпочтителен по памяти."
+      },
+      {
+        "question": "Объясни почему two pointers гарантирует корректный ответ.",
+        "answer": "Инвариант: когда обрабатываем left, lmax — максимум на [0..left]. Если h[left] < h[right], то правая граница >= h[right] > lmax (иначе двигали бы right). Значит вода над left = min(lmax, rightBoundary) - h[left] = lmax - h[left]. Мы точно знаем lmax, и правая граница >= h[right] — этого достаточно без знания точного rmax."
+      }
+    ],
+    "tags": ["two-pointers", "arrays", "prefix-sum"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как реализовать алгоритм Дейкстры? Почему он не работает с отрицательными весами и что использовать вместо него?",
+    "referenceAnswer": "Дейкстра: min-heap из (dist, vertex), жадно извлекаем ближайшую вершину, релаксируем рёбра. O(E log V). Не работает с отрицательными весами: жадный выбор предполагает, что путь через извлечённую вершину не может стать короче — неверно при отрицательных рёбрах. Для отрицательных весов — Беллман-Форд O(V*E). Для обнаружения отрицательных циклов — Беллман-Форд или Флойд-Уоршелл.",
+    "explanation": "## Дейкстра: реализация и ограничения\n\n```java\npublic int[] dijkstra(int n, int[][] edges, int src) {\n    List<int[]>[] adj = new List[n];\n    for (int i = 0; i < n; i++) adj[i] = new ArrayList<>();\n    for (int[] e : edges) {\n        adj[e[0]].add(new int[]{e[1], e[2]});\n        adj[e[1]].add(new int[]{e[0], e[2]});\n    }\n    int[] dist = new int[n];\n    Arrays.fill(dist, Integer.MAX_VALUE);\n    dist[src] = 0;\n    PriorityQueue<int[]> pq =\n        new PriorityQueue<>(Comparator.comparingInt(a -> a[0]));\n    pq.offer(new int[]{0, src});\n    while (!pq.isEmpty()) {\n        int[] curr = pq.poll();\n        int d = curr[0], u = curr[1];\n        if (d > dist[u]) continue; // устаревшая запись — пропускаем\n        for (int[] nb : adj[u]) {\n            int v = nb[0], w = nb[1];\n            if (dist[u] + w < dist[v]) {\n                dist[v] = dist[u] + w;\n                pq.offer(new int[]{dist[v], v});\n            }\n        }\n    }\n    return dist;\n}\n// Time: O(E log V), Space: O(V + E)\n```\n\n### Сравнение алгоритмов\n\n| Алгоритм | Сложность | Отриц. веса | Отриц. циклы |\n|---|---|---|---|\n| Dijkstra | O(E log V) | Нет | Нет |\n| Bellman-Ford | O(V·E) | Да | Обнаруживает |\n| Floyd-Warshall | O(V³) | Да | Обнаруживает |\n| BFS | O(V+E) | Нет (невзвешенный) | — |\n\n### Почему отрицательные веса ломают Дейкстру\n\nПример: A→B (w=3), A→C (w=2), C→B (w=-2). Дейкстра сначала обрабатывает B с dist=3, не пересматривает его. Но оптимальный путь A→C→B = 0.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как работает Беллман-Форд и как обнаружить отрицательный цикл?",
+        "answer": "Беллман-Форд: V-1 итераций, каждая релаксирует все E рёбер. После V-1 итераций добавляем V-ю: если какое-то ребро ещё можно релаксировать — есть отрицательный цикл (достижим из src). O(V*E) время. Используется в routing протоколах (RIP) и для финансовых задач с отрицательными трансакциями."
+      },
+      {
+        "question": "Когда применять Floyd-Warshall вместо V раз Дейкстры?",
+        "answer": "V запусков Дейкстры: O(V * E log V) — оптимально для разреженных графов (E << V²). Floyd-Warshall: O(V³) — оптимально для плотных графов (E ≈ V²), когда V небольшое, или при наличии отрицательных весов. Floyd-Warshall также проще реализовать: три вложенных цикла по k, i, j."
+      }
+    ],
+    "tags": ["graphs", "dijkstra", "shortest-path"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какова сложность операции insert в бинарную кучу (min-heap) из n элементов?",
+    "referenceAnswer": "O(log n): новый элемент добавляется в конец (позиция n), затем выполняется sift-up — сравнение с родителем и обмен вверх по дереву. Высота кучи O(log n), поэтому не более O(log n) сравнений.",
+    "explanation": "## Min-Heap: операции и их сложность\n\n```java\n// Min-Heap в Java\nPriorityQueue<Integer> heap = new PriorityQueue<>();\n\nheap.offer(5);    // insert — O(log n)\nheap.peek();      // min — O(1)\nheap.poll();      // extractMin — O(log n)\n// heapify (buildHeap) — O(n) — не O(n log n)!\n```\n\n### Почему sift-up = O(log n)?\n\n```\nВысота полного бинарного дерева из n узлов = floor(log₂ n)\nsift-up: путь от нового листа до корня = не более h шагов\n→ O(log n) сравнений и обменов\n```\n\n### Почему extractMin = O(log n)?\n\n```\nЗаменяем корень последним листом, удаляем лист.\nsift-down от корня: на каждом уровне выбираем наименьшего ребёнка.\nПуть вниз = высота = O(log n)\n```\n\n### buildHeap = O(n) — неочевидно!\n\n```java\n// Наивно: n вставок по O(log n) = O(n log n)\n// Оптимально: Floyd's algorithm — sift-down от n/2 до 0\nvoid buildHeap(int[] a) {\n    int n = a.length;\n    for (int i = n/2 - 1; i >= 0; i--) siftDown(a, i, n);\n}\n// Суммарно: узлы нижних уровней делают мало шагов\n// Σ (уровень * число_узлов) = O(n)\n```\n\n### Применения\n- Dijkstra: O(E log V) за счёт O(log V) на extract-min\n- Top-K: min-heap размера k, O(n log k)\n- Median stream: два heap-а O(log n) на insert",
+    "options": [
+      { "id": "h1", "text": "O(1)", "correct": false },
+      { "id": "h2", "text": "O(log n)", "correct": true },
+      { "id": "h3", "text": "O(n)", "correct": false },
+      { "id": "h4", "text": "O(n log n)", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Почему buildHeap за O(n), а не O(n log n)?",
+        "answer": "При n отдельных вставок каждая — O(log n), итого O(n log n). Floyd's buildHeap делает sift-down снизу вверх: n/2 листьев = 0 шагов, n/4 = 1 шаг, n/8 = 2 шага... Геометрическая прогрессия: Σ k * n/2^(k+1) = O(n). Интуиция: большинство узлов близко к листьям — их sift-down короткий."
+      },
+      {
+        "question": "Как найти медиану из потока данных за O(log n) на вставку?",
+        "answer": "Два heap-а: max-heap low (левая половина) + min-heap high (правая). Инвариант: |low.size - high.size| <= 1 и low.max <= high.min. При вставке: добавляем в low, перебрасываем вершину low в high, если нарушен баланс — обратно. Медиана: low.peek() или (low.peek()+high.peek())/2.0. O(log n) на вставку, O(1) на запрос."
+      }
+    ],
+    "tags": ["heap", "complexity", "priority-queue"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "architect",
+    "type": "self",
+    "prompt": "STAR: опиши ситуацию, когда ты наставлял junior/mid разработчика или ментировал команду. Какой подход ты использовал и что изменилось?",
+    "referenceAnswer": "Структура STAR: Situation — конкретный контекст наставничества (уровень разработчика, слабые места). Task — твоя цель как ментора. Action — конкретные действия: регулярные 1-on-1, постановка stretch goals, code review с объяснениями, парное программирование, план развития. Result — измеримый прогресс подопечного (повышение, самостоятельность, производительность). Architect-уровень: показывает мультипликативный эффект через развитие команды, а не только личный вклад.",
+    "explanation": "## STAR: Менторство и наставничество\n\n### Что оценивает интервьюер на architect-уровне\n\n- Leadership through influence (не authority)\n- Мультипликативный эффект: один architect = n продуктивных инженеров\n- Умение выявлять потенциал и строить системные планы развития\n- Терпение и адаптацию стиля обучения\n\n### Шаблон ответа\n\n```\nS: «Junior разработчик в команде делал code reviews поверхностно:\n    пропускал edge cases, не анализировал сложность.\n    Это замедляло onboarding и снижало качество PR.»\n\nT: «Как tech lead, я взял на себя его развитие в течение квартала:\n    цель — самостоятельное ведение feature с code review.»\n\nA:\n  1) Провёл assessment: 1-on-1 с вопросами по алгоритмам\n     и architectural decisions — выяснил пробелы\n  2) Составил learning plan: еженедельно одна тема\n     (complexity, trees, system design intro)\n  3) Парное программирование 2h/неделю — думал вслух,\n     объяснял решения, а не давал ответы\n  4) Stretch goal: он ведёт design review малой фичи\n  5) Positive feedback loop: публично отмечал прогресс\n\nR: «Через 3 месяца он самостоятельно провёл design review,\n    команда приняла его RFC. Скорость PR review выросла на 40%.\n    Урок: структура важнее объёма внимания.»\n```\n\n### Антипаттерны менторства\n\n| Ошибка | Правильно |\n|---|---|\n| Давать готовые ответы | Направлять вопросами |\n| Публичная критика | Только 1-on-1 фидбек |\n| Нет плана и метрик | Конкретный learning path + checkpoint |\n| «Делай как я» | Адаптация под стиль обучения человека |",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как давать конструктивную обратную связь на code review?",
+        "answer": "Правило: комментируй код, не человека. Вместо 'это неправильно' — 'этот подход имеет O(n²) сложность; рассмотри HashMap для O(n)'. Используй вопросы: 'Как это поведётся при пустом массиве?' Дифференцируй: blocker (баг, security) vs suggestion (style) vs nitpick (мелочь). Ratio: не менее 1 позитивного комментария на 3 критических."
+      },
+      {
+        "question": "Как масштабировать менторство на команду из 10+ человек?",
+        "answer": "Не менторить всех лично — создай систему: tech talks раз в 2 недели (ротация выступающих), engineering wiki с разбором паттернов, buddy system (senior-junior пары), guild meetings по темам (backend, security). Личное менторство 1-on-1 — для ключевых людей или конкретных gaps. Инвестируй время в тех, кто сам инвестирует в рост."
+      }
+    ],
+    "tags": ["behavioral", "leadership", "mentoring", "star"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что такое prefix sum и как он помогает находить сумму подмассива [l, r] за O(1) после O(n) предобработки?",
+    "referenceAnswer": "prefix[i] = sum(arr[0..i-1]). Сумма подмассива [l, r] = prefix[r+1] - prefix[l]. Предобработка O(n), запрос O(1). Это позволяет отвечать на M запросов за O(n + M) вместо O(n*M).",
+    "explanation": "## Prefix Sum: предобработка O(n), запрос O(1)\n\n```java\n// Построение prefix sum\nint[] buildPrefix(int[] arr) {\n    int n = arr.length;\n    int[] prefix = new int[n + 1]; // prefix[0] = 0\n    for (int i = 0; i < n; i++)\n        prefix[i+1] = prefix[i] + arr[i];\n    return prefix;\n}\n\n// Запрос суммы [l, r] включительно — O(1)\nint rangeSum(int[] prefix, int l, int r) {\n    return prefix[r+1] - prefix[l];\n}\n```\n\n```go\nfunc buildPrefix(arr []int) []int {\n    prefix := make([]int, len(arr)+1)\n    for i, v := range arr {\n        prefix[i+1] = prefix[i] + v\n    }\n    return prefix\n}\nfunc rangeSum(prefix []int, l, r int) int {\n    return prefix[r+1] - prefix[l]\n}\n```\n\n### 2D Prefix Sum — для матриц\n\n```java\nprefix[i][j] = arr[i-1][j-1] + prefix[i-1][j]\n             + prefix[i][j-1] - prefix[i-1][j-1];\n// Запрос прямоугольника [r1,c1]..[r2,c2]:\n// prefix[r2+1][c2+1] - prefix[r1][c2+1]\n//   - prefix[r2+1][c1] + prefix[r1][c1]\n```\n\n### Задачи на prefix sum\n- Subarray Sum Equals K: Map<prefix_sum, count>\n- Product of Array Except Self: два прохода\n- Number of Subarrays with Sum in Range\n- Range Sum Query (статический массив)",
+    "options": [
+      { "id": "i1", "text": "Сумма [l,r] за O(r-l) — нет преимущества", "correct": false },
+      { "id": "i2", "text": "Предобработка O(n), каждый запрос O(1)", "correct": true },
+      { "id": "i3", "text": "Предобработка O(n log n), запрос O(log n)", "correct": false },
+      { "id": "i4", "text": "Только для отсортированных массивов", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как найти количество подмассивов с суммой равной k за O(n)?",
+        "answer": "Subarray Sum Equals K: идём по массиву, поддерживаем бегущую prefix sum. Если prefix[j] - prefix[i] = k, то подмассив [i+1..j] имеет сумму k. Используем HashMap<prefix_sum, count>. Инициализируем map.put(0, 1) для случая, когда сам подмассив с начала равен k. O(n) время и O(n) память."
+      },
+      {
+        "question": "Как prefix sum применяется в задаче Product of Array Except Self?",
+        "answer": "Два прохода без деления: левый проход — result[i] = произведение всех элементов левее i. Правый проход с переменной rightProduct: result[i] *= rightProduct, затем rightProduct *= nums[i]. Итог: O(n) время, O(1) дополнительной памяти (не считая вывода). Это аналог prefix/suffix product."
+      }
+    ],
+    "tags": ["prefix-sum", "arrays", "dp"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "N-Queens решается backtracking-ом. Какая техника ускоряет проверку валидности позиции до O(1)?",
+    "referenceAnswer": "Три HashSet: cols (занятые столбцы), diag1 (диагонали row-col = const), diag2 (антидиагонали row+col = const). Проверка валидности O(1) вместо O(n) прохода по всем ранее расставленным ферзям.",
+    "explanation": "## N-Queens: O(1) проверка через математику диагоналей\n\n### Ключевое наблюдение\n\n```\nФерзи бьют по: столбцу, диагонали (↘), антидиагонали (↗)\n\nДля клетки (row, col):\n  - Столбец: col — одинаков для всего столбца\n  - Диагональ ↘: row - col — константа для всей диагонали  \n  - Антидиагональ ↗: row + col — константа для всей антидиагонали\n```\n\n```java\npublic List<List<String>> solveNQueens(int n) {\n    List<List<String>> result = new ArrayList<>();\n    Set<Integer> cols = new HashSet<>();\n    Set<Integer> diag1 = new HashSet<>(); // row - col\n    Set<Integer> diag2 = new HashSet<>(); // row + col\n    int[] queens = new int[n];\n    Arrays.fill(queens, -1);\n    backtrack(n, 0, queens, cols, diag1, diag2, result);\n    return result;\n}\n\nvoid backtrack(int n, int row, int[] queens,\n               Set<Integer> cols, Set<Integer> d1,\n               Set<Integer> d2, List<List<String>> res) {\n    if (row == n) { res.add(buildBoard(queens, n)); return; }\n    for (int col = 0; col < n; col++) {\n        if (cols.contains(col) ||\n            d1.contains(row - col) ||\n            d2.contains(row + col)) continue; // O(1) проверка\n        queens[row] = col;\n        cols.add(col); d1.add(row-col); d2.add(row+col);\n        backtrack(n, row+1, queens, cols, d1, d2, res);\n        queens[row] = -1;\n        cols.remove(col); d1.remove(row-col); d2.remove(row+col);\n    }\n}\n// Time: O(n!) — дерево рекурсии, Space: O(n)\n```\n\n### Оптимизация через bitmask\n\nДля n <= 30 можно использовать int-маски для cols, d1, d2 вместо HashSet — константа уменьшается в 10x.",
+    "options": [
+      { "id": "j1", "text": "Проверка всех ранее расставленных ферзей — O(n)", "correct": false },
+      { "id": "j2", "text": "Три HashSet: столбцы и две диагонали — O(1) на проверку", "correct": true },
+      { "id": "j3", "text": "2D boolean матрица — O(n²) память", "correct": false },
+      { "id": "j4", "text": "Segment tree на строках — O(log n) на проверку", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как строить результат (buildBoard) после нахождения позиции ферзей?",
+        "answer": "queens[row] = col для каждой строки. buildBoard: для каждой строки row создаём char[] длиной n, заполняем '.', ставим 'Q' в позицию queens[row], конвертируем в String. O(n²) на построение одного решения. Всего решений: f(n) = 1, 0, 0, 2, 10, 4... для n=1,2,3,4,5,6. Общее время O(n! * n)."
+      },
+      {
+        "question": "Как ускорить N-Queens с bitmask до практически O(n)?",
+        "answer": "Используем три int-маски: cols_mask, diag1_mask, diag2_mask. Доступные позиции = ~(cols_mask | diag1_mask | diag2_mask) & ((1<<n)-1). Итерируем по установленным битам через bit = pos & (-pos), pos ^= bit. Это даёт ~10x ускорение для n=15+. На Java это Integer операции без HashSet overhead."
+      }
+    ],
+    "tags": ["backtracking", "n-queens", "bitmask"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни задачу поиска медианы из потока данных (Find Median from Data Stream) через два heap-а. Почему именно две кучи и каковы инварианты?",
+    "referenceAnswer": "Max-heap 'low' для левой половины, min-heap 'high' для правой. Инварианты: (1) all low <= all high, (2) |low.size - high.size| <= 1. При добавлении: сначала в low, потом балансировка через high. Медиана: if low.size > high.size → low.peek(); else → (low.peek()+high.peek())/2.0. O(log n) insert, O(1) findMedian.",
+    "explanation": "## Find Median from Data Stream: два heap-а\n\n```java\nclass MedianFinder {\n    // low = max-heap (левая половина, меньшие элементы)\n    PriorityQueue<Integer> low  = new PriorityQueue<>(Collections.reverseOrder());\n    // high = min-heap (правая половина, большие элементы)\n    PriorityQueue<Integer> high = new PriorityQueue<>();\n\n    public void addNum(int num) {\n        low.offer(num);          // шаг 1: всегда в low\n        high.offer(low.poll());  // шаг 2: max(low) → high (поддерживаем порядок)\n        // шаг 3: балансировка размеров\n        if (low.size() < high.size())\n            low.offer(high.poll());\n    }\n\n    public double findMedian() {\n        return low.size() > high.size()\n            ? (double) low.peek()\n            : (low.peek() + high.peek()) / 2.0;\n    }\n}\n// Time: O(log n) addNum, O(1) findMedian, Space: O(n)\n```\n\n### Почему именно два heap-а?\n\n- Мы хотим O(1) для медианы → нужен быстрый доступ к элементам около середины\n- Отсортированный массив даёт O(1) медиану, но O(n) вставку\n- Heap даёт O(1) доступ к max/min + O(log n) вставку\n- Два heap-а: left дает O(1) к max левой половины, right к min правой\n\n### Инварианты строго\n\n```\n1. low.peek() <= high.peek() (если оба непусты)\n2. low.size() == high.size() (чётное n)\n   или low.size() == high.size() + 1 (нечётное n)\n```\n\n### Когда использовать в production\n- Sliding window median (модификация с удалением)\n- Real-time percentile calculation\n- P50/P99 для метрик без полного хранения",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как находить медиану в скользящем окне размера k?",
+        "answer": "Sliding Window Median: два TreeSet (с компаратором по индексу для дублей) вместо heap — они поддерживают удаление за O(log n). При сдвиге окна: удаляем выходящий элемент из нужного set, добавляем новый, ребалансируем. Медиана — максимум left или среднее двух корней. O(n log k) общее время."
+      },
+      {
+        "question": "Почему нельзя использовать один отсортированный список?",
+        "answer": "Отсортированный ArrayList: вставка O(n) из-за сдвига элементов, медиана O(1). TreeSet: вставка O(log n), но нет прямого доступа к n/2-му элементу — нужен Iterator с n/2 шагами = O(n). Два heap-а — единственная структура с O(log n) вставкой и O(1) доступом к нужным элементам около середины."
+      }
+    ],
+    "tags": ["heap", "design", "data-stream"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "architect",
+    "type": "self",
+    "prompt": "STAR: расскажи о ситуации, когда проект был под угрозой срыва из-за технической проблемы. Как ты справился и что сделал бы иначе?",
+    "referenceAnswer": "Структура STAR с акцентом на кризис-менеджмент: Situation — конкретный дедлайн и техническая проблема. Task — твоя роль в команде. Action — как быстро диагностировал, какое решение выбрал (plan A и contingency plan B), как коммуницировал со stakeholders, как распределил работу. Result — запустили/не запустили, что потеряли/сохранили, конкретные числа. Урок — что изменил в процессах после (тестирование, мониторинг, buffers в планировании). Ключевое: ownership, прозрачная коммуникация, focus на outcomes.",
+    "explanation": "## STAR: Технический кризис и кризис-менеджмент\n\n### Что оценивает интервьюер\n\n- Поведение под давлением: паника vs структурированное мышление\n- Приоритизация: что важно в первую очередь\n- Коммуникация в кризисе: stakeholder management\n- Post-mortem: системное предотвращение, не точечный фикс\n- Ownership: не ищет виноватых\n\n### Шаблон ответа\n\n```\nS: «За 3 дня до запуска production release обнаружили,\n    что latency нового сервиса в 5x хуже ожидаемого\n    под нагрузкой 1000 rps. SLA — 200ms, мы давали 1000ms.»\n\nT: «Как tech lead, ответственность за запуск лежала на мне.\n    Бизнес ждал запуск, билеты на конференцию куплены.»\n\nA:\n  1) Immediate triage (30 мин): профилирование — обнаружил\n     N+1 query problem в ORM (O(n) запросов вместо O(1)).\n  2) Plan A (2 дня): fix + load test + rollout.\n  3) Plan B (параллельно): feature flag для отката если\n     plan A не уложится в срок.\n  4) Transparent communication: написал stakeholders\n     статус через 30 мин после обнаружения, не через 2 дня.\n  5) Fix: eager loading + кэш на 5 минут для справочников.\n  6) Load test прошёл: 180ms p99 при 1500 rps.\n\nR: «Запустили в срок. p99=180ms vs SLA=200ms.\n    Post-mortem: добавили обязательный load test в CI,\n    правило 'никаких releasev без load test' вошло в\n    engineering handbook. За следующий год 0 аналогичных\n    инцидентов.\n    Что сделал бы иначе: load test раньше, а не за 3 дня.»\n```\n\n### Post-mortem структура (blameless)\n\n```\n1. Timeline событий\n2. Root cause (not who, but what system allowed this)\n3. Contributing factors\n4. Action items с owner и deadline\n5. Что сработало хорошо\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как правильно коммуницировать статус кризиса со stakeholders?",
+        "answer": "Правило: лучше быстрое неполное сообщение, чем позднее точное. Первый апдейт через 15-30 мин после обнаружения: 'проблема обнаружена, команда занимается, следующий апдейт через 1 час'. Потом регулярные апдейты каждый час или при смене статуса. Финальное: что случилось, как пофиксили, что сделаем для предотвращения. Никогда не исчезайте — молчание интерпретируется как катастрофа."
+      },
+      {
+        "question": "Что должен содержать blameless post-mortem?",
+        "answer": "Blameless post-mortem фокусируется на системах и процессах, не на людях: не 'Иван не протестировал', а 'в процессе разработки не было обязательного нагрузочного тестирования перед production deploy'. Содержание: точный timeline, root cause с 5-why анализом, contributing factors, action items с конкретными владельцами и сроками, что предотвратит повтор. Цель: улучшение системы, а не наказание."
+      }
+    ],
+    "tags": ["behavioral", "star", "crisis-management", "leadership"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что такое Master Theorem и как применить его к рекуррентности T(n) = 2T(n/2) + O(n)?",
+    "referenceAnswer": "Master Theorem: T(n) = aT(n/b) + f(n). Для T(n)=2T(n/2)+O(n): a=2, b=2, log_b(a)=1, f(n)=n=n^1. Второй случай MT: f(n) = Θ(n^log_b(a)) → T(n) = Θ(n log n). Это сложность merge sort.",
+    "explanation": "## Master Theorem: три случая\n\n**T(n) = aT(n/b) + f(n)**, где a≥1, b>1, f(n) — функция.\n\n```\nПорог: n^(log_b a)\n\nСлучай 1: f(n) = O(n^(log_b(a) - ε))\n  → T(n) = Θ(n^log_b(a))\n  Пример: T(n) = 8T(n/2) + n²  →  log₂8=3, f=n²<n³  →  T(n)=Θ(n³)\n\nСлучай 2: f(n) = Θ(n^log_b(a) * log^k n)\n  → T(n) = Θ(n^log_b(a) * log^(k+1) n)\n  Пример: T(n) = 2T(n/2) + n  →  log₂2=1, f=n=n¹  →  T(n)=Θ(n log n)\n\nСлучай 3: f(n) = Ω(n^(log_b(a) + ε)) и регулярность\n  → T(n) = Θ(f(n))\n  Пример: T(n) = T(n/2) + n  →  log₂1=0, f=n>n⁰  →  T(n)=Θ(n)\n```\n\n### Применения к известным алгоритмам\n\n| Алгоритм | Рекуррентность | T(n) |\n|---|---|---|\n| Merge Sort | 2T(n/2) + O(n) | O(n log n) |\n| Binary Search | T(n/2) + O(1) | O(log n) |\n| Strassen | 7T(n/2) + O(n²) | O(n^2.81) |\n| Karatsuba | 3T(n/2) + O(n) | O(n^1.58) |\n\n### Когда MT не применим?\n- a < 1 (не рекурсия)\n- Нерегулярный f(n): T(n) = 2T(n/2) + n/log(n)\n- Разные размеры подзадач: T(n) = T(n/3) + T(2n/3) + O(n)",
+    "options": [
+      { "id": "k1", "text": "T(n) = O(n)", "correct": false },
+      { "id": "k2", "text": "T(n) = O(n log n)", "correct": true },
+      { "id": "k3", "text": "T(n) = O(n²)", "correct": false },
+      { "id": "k4", "text": "T(n) = O(log n)", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как вычислить сложность T(n) = T(n/3) + T(2n/3) + O(n)?",
+        "answer": "Master Theorem не применим — разные размеры подзадач. Используем recursion tree: на каждом уровне суммарная работа O(n). Глубина дерева определяется самой длинной ветвью: n*(2/3)^k → 1, k = log_(3/2)(n) = O(log n). Итого: O(n log n). Это рекуррентность QuickSort в неблагоприятном случае распределения."
+      },
+      {
+        "question": "Как анализировать сложность рекурсии без Master Theorem?",
+        "answer": "Метод recursion tree: нарисуй дерево рекурсии, посчитай работу на каждом уровне и количество уровней. Суммируй. Для T(n) = 2T(n/2) + n: уровень 0 — n, уровень 1 — n/2+n/2=n, уровень 2 — n... всего log₂n уровней → O(n log n). Метод подстановки: угадай ответ T(n)=O(f(n)), докажи индукцией."
+      }
+    ],
+    "tags": ["complexity", "recurrence", "master-theorem"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Объясни паттерн 'бинарный поиск на ответе' (binary search on the answer). Как его применить к задаче с монотонным предикатом?",
+    "referenceAnswer": "Если функция feasible(x) монотонна (false...false, true...true или наоборот), можно бинарным поиском найти границу. Шаги: определить диапазон ответа [lo, hi], написать feasible(x) — проверку за O(f(n)), запустить бинарный поиск. Общая сложность O(f(n) * log(hi-lo)). Примеры: Koko Bananas, минимальный день доставки, Capacity to Ship Packages.",
+    "explanation": "## Binary Search on the Answer: паттерн\n\n### Признаки задачи\n\n```\n- «найди минимальное X такое, что [условие]\"\n- «найди максимальное X при котором [условие]\"\n- Условие монотонно относительно X\n- Прямой перебор X слишком медленный\n```\n\n### Шаблон\n\n```java\nint binarySearchAnswer(int lo, int hi) {\n    while (lo < hi) {\n        int mid = lo + (hi - lo) / 2;\n        if (feasible(mid)) hi = mid;    // ищем минимум\n        else lo = mid + 1;\n    }\n    return lo;\n}\n```\n\n### Koko Eating Bananas\n\n```java\npublic int minEatingSpeed(int[] piles, int h) {\n    int lo = 1, hi = Arrays.stream(piles).max().getAsInt();\n    while (lo < hi) {\n        int mid = lo + (hi - lo) / 2;\n        if (canFinish(piles, mid, h)) hi = mid;\n        else lo = mid + 1;\n    }\n    return lo;\n}\nprivate boolean canFinish(int[] piles, int speed, int h) {\n    int hours = 0;\n    for (int p : piles) hours += (p + speed - 1) / speed; // ceil div\n    return hours <= h;\n}\n// Time: O(n log(max_val)), Space: O(1)\n```\n\n### Capacity to Ship in D Days\n\n```java\n// feasible(cap): можно ли доставить все посылки за D дней при ёмкости cap?\nprivate boolean feasible(int[] weights, int cap, int days) {\n    int d = 1, curr = 0;\n    for (int w : weights) {\n        if (curr + w > cap) { d++; curr = 0; }\n        curr += w;\n    }\n    return d <= days;\n}\n// lo = max(weights), hi = sum(weights)\n```\n\n### Правило выбора lo/hi\n\n- Минимально возможный ответ → lo\n- Максимально возможный ответ → hi (всегда feasible)",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как определить, что предикат монотонен?",
+        "answer": "Спроси: если ответ x feasible, будет ли feasible x+1 (или x-1)? Для задач типа 'при скорости k успеваю за h часов': при k+1 тоже успею (быстрее). Это монотонное возрастание feasible. Если можно доставить груз при ёмкости C — при C+1 тоже. Если монотонность неочевидна — проверь на 2-3 примерах."
+      },
+      {
+        "question": "Как обрабатывать задачи с параметрами в вещественных числах?",
+        "answer": "Для float: вместо while(lo < hi) используем фиксированное число итераций (например, 100), или условие hi - lo < 1e-9. Пример: Minimize Max Distance to Gas Station. Бинарный поиск по вещественному D (расстоянию): проверяем feasible(D) = можно ли разместить станции с расстоянием <= D. 100 итераций дают точность 1/2^100 — достаточно для любой задачи."
+      }
+    ],
+    "tags": ["binary-search", "patterns", "architect"]
+  },
+  {
+    "directionSlug": "algorithms",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какова сложность DFS на графе и как обнаружить цикл в ориентированном графе через DFS?",
+    "referenceAnswer": "DFS: O(V+E) — каждая вершина посещается один раз, каждое ребро проверяется один раз. Цикл в ориентированном графе: tri-color marking — белый (0, не посещён), серый (1, в стеке рекурсии), чёрный (2, завершён). Back-edge (серая вершина достижима из серой) = цикл.",
+    "explanation": "## DFS: сложность и обнаружение цикла\n\n### Базовый DFS — O(V+E)\n\n```java\nvoid dfs(Map<Integer, List<Integer>> graph, int node,\n         Set<Integer> visited) {\n    visited.add(node); // O(V) суммарно\n    for (int neighbor : graph.getOrDefault(node, List.of())) {\n        if (!visited.contains(neighbor)) // O(E) суммарно\n            dfs(graph, neighbor, visited);\n    }\n}\n```\n\n### Цикл в ориентированном графе — tri-color DFS\n\n```java\n// 0 = белый (не посещён)\n// 1 = серый (в текущем стеке DFS)\n// 2 = чёрный (полностью обработан)\nboolean hasCycleDFS(List<List<Integer>> adj, int n) {\n    int[] color = new int[n];\n    for (int i = 0; i < n; i++)\n        if (color[i] == 0 && dfs(adj, color, i)) return true;\n    return false;\n}\nbooleanDFS dfs(List<List<Integer>> adj, int[] color, int u) {\n    color[u] = 1; // красим в серый\n    for (int v : adj.get(u)) {\n        if (color[v] == 1) return true;  // back-edge → цикл!\n        if (color[v] == 0 && dfs(adj, color, v)) return true;\n    }\n    color[u] = 2; // красим в чёрный\n    return false;\n}\n// Time: O(V+E), Space: O(V)\n```\n\n### Неориентированный vs ориентированный\n\n- **Неориентированный**: цикл = посещённый сосед, который не является родителем\n- **Ориентированный**: цикл = back-edge (достижение серой вершины) — нужна tri-color\n\n### Почему 2 цвета недостаточно для ориентированного?\n\nЕсть рёбра: A→B, C→B (разные пути к B). B уже посещён при обходе из C, но это не цикл. Tri-color различает «уже завершён» (чёрный) от «в текущем пути» (серый).",
+    "options": [
+      { "id": "l1", "text": "O(V²) — проверяем каждую пару вершин", "correct": false },
+      { "id": "l2", "text": "O(V+E) — каждая вершина и ребро посещается один раз", "correct": true },
+      { "id": "l3", "text": "O(E log V) — как в Дейкстре", "correct": false },
+      { "id": "l4", "text": "O(V³) — как Floyd-Warshall", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Чем tri-color DFS отличается от простого visited[]?",
+        "answer": "visited[] с двумя состояниями (посещён/нет) не отличает 'завершённую' вершину от 'вершины в текущем пути'. Для ориентированного графа это приводит к ложным срабатываниям (A→B, C→B — B посещён, но C→B не цикл). Tri-color (серый = в стеке) точно идентифицирует back-edges — рёбра к вершине, которая ещё не завершена в текущем DFS-пути."
+      },
+      {
+        "question": "Как итеративно реализовать DFS без рекурсии?",
+        "answer": "Явный стек вместо стека вызовов: stack.push(start). Пока стек не пуст: pop node, если не посещён — пометить и push всех соседей. Но порядок будет отличаться от рекурсии (LIFO vs natural DFS order). Для tri-color нужно хранить фазу обработки вершины — сложнее, чем рекурсия. Итеративный DFS критичен при больших графах для избежания StackOverflowError."
+      }
+    ],
+    "tags": ["graphs", "dfs", "complexity", "cycle-detection"]
+  }
+]

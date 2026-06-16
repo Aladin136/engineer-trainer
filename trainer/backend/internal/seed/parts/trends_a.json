@@ -1,0 +1,205 @@
+[
+  {
+    "directionSlug": "trends",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Что такое pinning виртуальных потоков в Java 21 и как его избежать?",
+    "referenceAnswer": "Pinning — ситуация, когда Virtual Thread «прикрепляется» к carrier (platform) thread и не может его освободить. Это происходит при входе в synchronized-блок или метод, а также при вызове native-кода. Решение: заменить synchronized на ReentrantLock, который поддерживает suspension VT. Диагностика: JVM-флаг -Djdk.tracePinnedThreads=full выводит стек-трейс при каждом pin-событии.",
+    "explanation": "## Virtual Thread Pinning: главная ловушка Java 21\n\nVirtual Thread (VT) работает поверх небольшого пула platform threads (carrier threads). Когда VT выполняет I/O, он паркуется и освобождает carrier thread — это и есть ключевой выигрыш Loom.\n\n### Когда происходит pinning\n\nVT не может освободить carrier thread в двух случаях:\n- Выполняется код внутри `synchronized` блока или метода\n- Выполняется native-метод (JNI)\n\n```java\n// Плохо: pinning при synchronized\npublic synchronized void criticalSection() {\n    // Если здесь есть I/O — VT не освободит carrier thread!\n    jdbcCall(); // carrier thread заблокирован на всё время\n}\n\n// Хорошо: ReentrantLock освобождает carrier при ожидании\nprivate final ReentrantLock lock = new ReentrantLock();\npublic void criticalSection() {\n    lock.lock();\n    try {\n        jdbcCall(); // VT паркуется, carrier thread свободен\n    } finally {\n        lock.unlock();\n    }\n}\n```\n\n### Диагностика\n\n```bash\n# Логировать все pin-события\n-Djdk.tracePinnedThreads=full\n# или только короткий стек\n-Djdk.tracePinnedThreads=short\n```\n\n### Практический итог\n\nБиблиотеки, активно использующие `synchronized` внутри (старые версии Hibernate, некоторые JDBC-драйверы), могут свести на нет весь выигрыш Virtual Threads. Следите за обновлениями зависимостей: например, PostgreSQL JDBC 42.6+ уже устранил большинство pin-точек.",
+    "options": [],
+    "tags": ["java21", "virtual-threads", "loom", "concurrency"],
+    "followUps": [
+      {
+        "question": "Как определить, что библиотека вызывает pinning?",
+        "answer": "Запустите приложение с флагом -Djdk.tracePinnedThreads=full: при каждом pin-событии JVM выводит стек-трейс. Можно также использовать JFR (Java Flight Recorder) с событием jdk.VirtualThreadPinned и анализировать записи в JMC. Для нагрузочного теста подойдёт async-profiler с wall-clock профилированием."
+      },
+      {
+        "question": "Влияет ли ThreadLocal на Virtual Threads?",
+        "answer": "Да: каждый VT имеет свой ThreadLocal, и если в приложении создаются миллионы VT, ThreadLocal-значения копятся без освобождения пока VT жив. Java 21 вводит ScopedValue как альтернативу — значение передаётся по дереву вызовов без привязки к потоку и не создаёт проблем при масштабировании VT."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "ZGC, Shenandoah и G1GC — какой сборщик мусора выбрать для latency-critical сервиса с heap > 16 GB?",
+    "referenceAnswer": "ZGC: паузы < 1–2 мс вне зависимости от размера heap (даже на TB). Shenandoah также обеспечивает низкие паузы, но немного проигрывает по throughput на больших heap. G1 подходит для heap 4–32 GB с умеренными требованиями к latency, но паузы могут достигать 100–200 мс при большом heap.",
+    "explanation": "## Выбор GC для production 2025–2026\n\n### Сравнение трёх современных GC\n\n| Параметр | G1GC | ZGC | Shenandoah |\n|---|---|---|---|\n| Паузы | 10–200 мс | < 1–2 мс | < 10 мс |\n| Heap | 4–32 GB оптимально | До TB | До сотен GB |\n| CPU overhead | Низкий | Средний | Средний–высокий |\n| Throughput | Высокий | Немного ниже | Немного ниже |\n| Когда выбирать | Универсальный | Ultra-low latency | Когда ZGC недоступен |\n\n### ZGC: как это работает\n\nZGC использует **colored pointers** (метаданные в битах указателя) и **load barriers** для concurrent mark и relocate. Все тяжёлые операции (маркировка, перемещение объектов) выполняются конкурентно с работой приложения. Единственная STW-фаза — начало маркировки, занимает < 1 мс.\n\n```bash\n# Включить ZGC\n-XX:+UseZGC\n# С Java 21: Generational ZGC (лучший throughput)\n-XX:+UseZGC -XX:+ZGenerational\n```\n\n### Практика: `-Xms = -Xmx`\n\nВыравнивание начального и максимального heap устраняет overhead на resize и делает поведение GC более предсказуемым в production.\n\n```bash\n-Xms8g -Xmx8g -XX:+UseZGC -XX:+ZGenerational\n```\n\n### Читать GC-логи\n\n```bash\n-Xlog:gc*:file=gc.log:time,uptime,level,tags:filecount=5,filesize=20m\n```\nАнализируйте через GCEasy.io или Grafana + GC-метрики.",
+    "options": [
+      {
+        "id": "gc_g1",
+        "text": "G1GC — лучший выбор для любого heap",
+        "correct": false
+      },
+      {
+        "id": "gc_zgc",
+        "text": "ZGC — паузы < 1–2 мс вне зависимости от размера heap",
+        "correct": true
+      },
+      {
+        "id": "gc_shen",
+        "text": "Shenandoah — единственный GC с нулевыми паузами",
+        "correct": false
+      },
+      {
+        "id": "gc_serial",
+        "text": "Serial GC — минимальный footprint важнее latency",
+        "correct": false
+      }
+    ],
+    "tags": ["java", "gc", "zgc", "performance", "architect"],
+    "followUps": [
+      {
+        "question": "Что такое colored pointers в ZGC и зачем они нужны?",
+        "answer": "ZGC хранит метаданные GC (флаги маркировки, признак relocation) прямо в битах 42–45 указателя на 64-битных платформах. Это позволяет load barrier'у за одну инструкцию определить состояние объекта без обращения к отдельным структурам. В результате ZGC может выполнять concurrent relocation без STW-пауз — объект переносится, а старые ссылки корректируются «на лету» при обращении."
+      },
+      {
+        "question": "Когда Generational ZGC (Java 21) лучше обычного ZGC?",
+        "answer": "Generational ZGC делит heap на young и old поколения, как G1. Большинство объектов умирает молодыми (гипотеза поколений), поэтому minor GC собирает их быстрее и дешевле. Throughput вырастает на 10–20% по сравнению с non-generational ZGC при сохранении тех же sub-millisecond пауз. Для нагруженных сервисов с короткоживущими объектами — однозначный выбор."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что изменил Go 1.22 в поведении переменной for-цикла при запуске горутин?",
+    "referenceAnswer": "До Go 1.22 переменная цикла создавалась один раз и переиспользовалась на каждой итерации — все горутины захватывали одну переменную и видели её финальное значение. С Go 1.22 каждая итерация создаёт новую переменную, классический race condition устранён на уровне спецификации языка.",
+    "explanation": "## Go 1.22: исправление семантики for-цикла\n\nЭто одно из самых обсуждаемых breaking-изменений в истории Go.\n\n### Проблема до Go 1.22\n\n```go\nvalues := []string{\"a\", \"b\", \"c\"}\nvar wg sync.WaitGroup\nfor _, v := range values {\n    wg.Add(1)\n    go func() {\n        defer wg.Done()\n        fmt.Println(v) // ПРОБЛЕМА: все горутины видят одну переменную v\n    }()\n}\nwg.Wait()\n// Вывод: \"c\", \"c\", \"c\" (или любая комбинация — race condition)\n```\n\nОбходной путь требовал явного создания копии:\n```go\nfor _, v := range values {\n    v := v // локальная копия на каждую итерацию\n    go func() { fmt.Println(v) }()\n}\n```\n\n### С Go 1.22\n\n```go\nfor _, v := range values {\n    go func() {\n        fmt.Println(v) // теперь каждая горутина видит СВОЮ переменную v\n    }()\n}\n// Вывод: \"a\", \"b\", \"c\" (порядок не гарантирован, но значения корректны)\n```\n\nПеременная `v` теперь создаётся заново на каждой итерации — точно так же, как если бы вы написали `v := v` вручную.\n\n### Важно для собеса\n\nЭто изменение затрагивает все три вида `for`: `for i := 0; i < n; i++`, `for i, v := range`, `for v := range chan`. Знание этого изменения — маркер того, что кандидат следит за развитием Go.",
+    "options": [
+      {
+        "id": "go122_a",
+        "text": "Переменная цикла теперь иммутабельна",
+        "correct": false
+      },
+      {
+        "id": "go122_b",
+        "text": "Каждая итерация получает свою копию переменной — race condition устранён",
+        "correct": true
+      },
+      {
+        "id": "go122_c",
+        "text": "Горутины внутри цикла автоматически ожидаются через WaitGroup",
+        "correct": false
+      },
+      {
+        "id": "go122_d",
+        "text": "range-цикл теперь параллелен по умолчанию",
+        "correct": false
+      }
+    ],
+    "tags": ["go", "concurrency", "go122", "goroutines"],
+    "followUps": [
+      {
+        "question": "Как детектировать data race в Go до запуска в production?",
+        "answer": "Используйте race detector: `go test -race ./...` для тестов и `go run -race main.go` для ручного запуска. Race detector инструментирует бинарник и перехватывает все несинхронизированные обращения к памяти из разных горутин, сообщая стек-трейс обеих горутин. В production не используется из-за 2–5x overhead по CPU и памяти."
+      },
+      {
+        "question": "Когда в Go предпочтительнее channel, а когда sync.Mutex?",
+        "answer": "Channel подходит для передачи данных между горутинами и для сигнализации (owner передаёт право на данные). sync.Mutex — для защиты общего состояния, когда несколько горутин читают и пишут одну структуру. Правило Go: «Don't communicate by sharing memory; share memory by communicating». Mutex предпочтительнее для счётчиков и кэшей, channel — для pipeline и worker pool."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как вы внедрите OpenTelemetry в распределённую систему из Java и Go микросервисов? Опишите стратегию от инструментации до дашбордов.",
+    "referenceAnswer": "Для Java: OpenTelemetry Java Agent (zero-code instrumentation) в качестве javaagent плюс ручная инструментация для бизнес-трейсов. Для Go: otel-go SDK с middleware для HTTP/gRPC. Данные идут в OTel Collector, который фанаутит на Tempo (traces), Prometheus (metrics), Loki (logs). Grafana объединяет все три источника через exemplars и trace_id, позволяя переходить от метрики к трейсу к логу. Для высоконагруженных систем — tail-based sampling.",
+    "explanation": "## OpenTelemetry: стратегия внедрения 2025–2026\n\nOpenTelemetry (OTEL) стал vendor-neutral стандартом для observability. Спрашивают на Architect-уровне с 2024–2025 года.\n\n### Три столпа и их инструменты\n\n```\nLogs   → Loki (LogQL)\nMetrics → Prometheus → Grafana\nTraces → Tempo / Jaeger\n           ↑\n    OpenTelemetry Collector\n           ↑\n  Java Agent / Go SDK / Python SDK\n```\n\n### Инструментация Java (Spring Boot)\n\n```bash\n# Zero-code: Java Agent\njava -javaagent:opentelemetry-javaagent.jar \\\n  -Dotel.service.name=order-service \\\n  -Dotel.exporter.otlp.endpoint=http://collector:4317 \\\n  -jar app.jar\n```\n\nРучная инструментация бизнес-спанов:\n```java\nTracer tracer = openTelemetry.getTracer(\"order-service\");\nSpan span = tracer.spanBuilder(\"processOrder\").startSpan();\ntry (Scope scope = span.makeCurrent()) {\n    span.setAttribute(\"order.id\", orderId);\n    processOrder(orderId);\n} catch (Exception e) {\n    span.recordException(e);\n} finally {\n    span.end();\n}\n```\n\n### Инструментация Go\n\n```go\ntp := otlptracegrpc.NewClient(\n    otlptracegrpc.WithEndpoint(\"collector:4317\"),\n)\n// HTTP middleware автоматически создаёт span на каждый запрос\nr.Use(otelhttp.NewMiddleware(\"http-server\"))\n```\n\n### Context propagation через Kafka\n\n```java\n// Producer: inject trace context в headers\nW3CTraceContextPropagator.inject(context, headers, setter);\n// Consumer: extract и создать дочерний span\nContext ctx = W3CTraceContextPropagator.extract(headers, getter);\n```\n\n### Sampling стратегии\n\n- **Head-based**: решение на входе (простота, но теряем медленные запросы)\n- **Tail-based**: OTel Collector буферизует трейс и сохраняет ошибки/медленные запросы\n- Для production: 1–5% head + 100% для ошибок и p99 outliers",
+    "options": [],
+    "tags": ["observability", "opentelemetry", "tracing", "architect", "go", "java"],
+    "followUps": [
+      {
+        "question": "Как связать log-запись с трейсом в Grafana?",
+        "answer": "Инжектируйте trace_id и span_id в каждую log-запись: в Java с OTEL Agent это происходит автоматически через MDC. Loki хранит логи с лейблом trace_id, Grafana позволяет перейти от строки лога к трейсу в Tempo через derived fields. Обратно: в Tempo можно открыть span и кликнуть «Show logs» — Grafana выполнит LogQL-запрос по trace_id."
+      },
+      {
+        "question": "Как OTel Collector помогает с vendor lock-in?",
+        "answer": "Collector — промежуточный слой: приложение отправляет данные в одном формате (OTLP), а Collector фанаутит их в несколько бэкендов одновременно или переключается без изменения кода приложения. Можно параллельно отправлять в Jaeger и Tempo, сравнивать, потом убрать один — приложение не меняется. Также Collector делает батчинг, сжатие, tail-based sampling и retry — разгружает приложение."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Объясните Outbox Pattern: зачем он нужен и как гарантирует exactly-once доставку события в Kafka без 2PC.",
+    "referenceAnswer": "Outbox Pattern решает проблему двойной записи: нельзя атомарно сохранить данные в БД и отправить событие в Kafka. Решение: в той же транзакции с бизнес-данными пишем событие в таблицу outbox. Отдельный процесс (Debezium CDC или polling relay) читает outbox и публикует в Kafka. При сбое relay перезапускается и публикует снова — at-least-once. Идемпотентные потребители обеспечивают exactly-once семантику на прикладном уровне.",
+    "explanation": "## Outbox Pattern: гарантированная доставка в Kafka\n\n### Проблема: двойная запись\n\n```java\n// ПРОБЛЕМА: не атомарно!\nvoid placeOrder(Order order) {\n    orderRepo.save(order);           // 1. Сохранить в БД\n    kafkaTemplate.send(\"orders\", e); // 2. Отправить в Kafka\n    // Если между 1 и 2 упал сервис — событие потеряно!\n    // Если Kafka недоступна — транзакция в БД всё равно завершилась\n}\n```\n\n### Решение: Outbox\n\n```java\n@Transactional\nvoid placeOrder(Order order) {\n    orderRepo.save(order);              // бизнес-данные\n    outboxRepo.save(OutboxEvent.of(     // событие в той же транзакции\n        \"OrderPlaced\", order.getId(), serializeToJson(order)\n    ));\n    // Оба INSERT в одной транзакции — атомарно!\n}\n```\n\nТаблица outbox:\n```sql\nCREATE TABLE outbox_events (\n    id UUID PRIMARY KEY,\n    aggregate_type TEXT,\n    aggregate_id TEXT,\n    event_type TEXT,\n    payload JSONB,\n    created_at TIMESTAMP,\n    published BOOLEAN DEFAULT FALSE\n);\n```\n\n### Relay: два подхода\n\n**1. Polling Relay** (проще):\n```\nSELECT * FROM outbox_events WHERE published = false LIMIT 100;\n-- Отправить в Kafka\n-- UPDATE outbox_events SET published = true WHERE id IN (...)\n```\nПроблема: polling нагружает БД, задержка = интервал опроса.\n\n**2. CDC с Debezium** (production-ready):\nDebezium читает PostgreSQL WAL (Write-Ahead Log), захватывает INSERT в outbox и публикует в Kafka без нагрузки на БД. Задержка < 100 мс.\n\n### Идемпотентность потребителей\n\nRelay может опубликовать дважды (at-least-once). Потребитель должен быть идемпотентным:\n```java\n// Хранить processed_event_ids в Redis или БД\nif (processedEvents.contains(eventId)) return; // дедупликация\nprocessEvent(event);\nprocessedEvents.add(eventId);\n```",
+    "options": [],
+    "tags": ["kafka", "outbox-pattern", "microservices", "architect", "exactly-once"],
+    "followUps": [
+      {
+        "question": "Чем Outbox Pattern отличается от Saga?",
+        "answer": "Outbox решает проблему надёжной публикации одного события из локальной транзакции в message broker. Saga — это паттерн управления распределёнными транзакциями через последовательность локальных транзакций с компенсирующими действиями. Outbox часто используется внутри Saga: каждый шаг Saga публикует событие через Outbox, обеспечивая надёжность доставки на каждом шаге."
+      },
+      {
+        "question": "Как Debezium работает с outbox таблицей в PostgreSQL?",
+        "answer": "Debezium Outbox Event Router — специальный SMT (Single Message Transform): он читает CDC-события из WAL на таблицу outbox и трансформирует их в события Kafka с правильными ключами, заголовками и топиком (маршрутизация по aggregate_type). После успешной публикации можно настроить удаление строк из outbox — таблица не растёт. Это production-стандарт для event-driven архитектур 2025."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Как в Go профилировать утечку горутин в production без остановки сервиса?",
+    "referenceAnswer": "Через pprof HTTP-endpoint: GET /debug/pprof/goroutine?debug=1 возвращает все живые горутины со стек-трейсами. Сравнение снапшотов goroutine profile через time.Sleep + повторный dump позволяет найти растущие группы. Для continuous profiling — Pyroscope или Grafana Phlare.",
+    "explanation": "## Go profiling в production: горутины, память, CPU\n\n### Включить pprof endpoint\n\n```go\nimport _ \"net/http/pprof\"\n\ngo func() {\n    log.Println(http.ListenAndServe(\"localhost:6060\", nil))\n}()\n```\n\n### Профили и что они показывают\n\n| Endpoint | Что профилирует |\n|---|---|\n| `/debug/pprof/goroutine` | Все живые горутины + стек-трейсы |\n| `/debug/pprof/heap` | Живые объекты в heap (alloc_space, inuse_space) |\n| `/debug/pprof/profile?seconds=30` | CPU: где тратится время 30 секунд |\n| `/debug/pprof/allocs` | Все аллокации, включая уже собранные GC |\n| `/debug/pprof/block` | Блокировки (channel, mutex) |\n\n### Анализ утечки горутин\n\n```bash\n# Снапшот 1\ncurl http://localhost:6060/debug/pprof/goroutine > g1.prof\nsleep 60\n# Снапшот 2 (после нагрузки)\ncurl http://localhost:6060/debug/pprof/goroutine > g2.prof\n\n# Сравнить в pprof\ngo tool pprof -diff_base=g1.prof g2.prof\n```\n\nЕсли число горутин растёт и не падает — утечка. Ищите:\n- Горутины, заблокированные на channel-receive без sender\n- Горутины без context.Done() check\n- Горутины с бесконечным `for` без exit condition\n\n### Escape analysis: что уходит в heap\n\n```bash\ngo build -gcflags=\"-m\" ./...\n# Выведет: \"./main.go:15:9: &Config literal escapes to heap\"\n```\n\n### Continuous profiling (production)\n\nPyroscope / Grafana Phlare: агент собирает CPU/heap/goroutine профили непрерывно с overhead < 1–2%. Данные хранятся по времени — можно сравнивать «до деплоя» и «после».",
+    "options": [
+      {
+        "id": "prof_a",
+        "text": "Только остановить сервис и взять core dump",
+        "correct": false
+      },
+      {
+        "id": "prof_b",
+        "text": "Использовать /debug/pprof/goroutine endpoint без остановки",
+        "correct": true
+      },
+      {
+        "id": "prof_c",
+        "text": "Go не поддерживает profiling в production",
+        "correct": false
+      },
+      {
+        "id": "prof_d",
+        "text": "Только через внешний APM агент",
+        "correct": false
+      }
+    ],
+    "tags": ["go", "profiling", "pprof", "goroutines", "performance"],
+    "followUps": [
+      {
+        "question": "Как sync.Pool снижает давление на GC в Go?",
+        "answer": "sync.Pool хранит временно неиспользуемые объекты и переиспользует их вместо создания новых. При аллокации дорогих объектов (буферы, HTTP-клиенты) это резко снижает число short-lived объектов в heap и частоту GC. Важно: Pool не гарантирует сохранность объектов между GC-циклами — Get() может вернуть nil, код должен это обрабатывать. Применяется в net/http стандартной библиотеки для буферов."
+      },
+      {
+        "question": "Что показывает go test -benchmem и зачем?",
+        "answer": "Флаг -benchmem добавляет к benchmark-выводу две метрики: B/op (байт аллоцировано за операцию) и allocs/op (число аллокаций за операцию). Это позволяет сравнивать алгоритмы не только по скорости, но и по давлению на GC. Например, функция с 0 allocs/op не создаёт объектов в heap и практически не влияет на GC — это идеал для hot path."
+      }
+    ]
+  },
+  {
+    "directionSlug": "trends",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Spring WebFlux vs Spring MVC + Virtual Threads: когда что выбирать в 2025-2026?",
+    "referenceAnswer": "С Java 21 Spring MVC на Virtual Threads покрывает большинство I/O-bound сценариев без реактивной сложности: блокирующий JDBC, ThreadLocal, отладка стек-трейсами. WebFlux остаётся лучшим выбором для streaming-ответов (SSE, WebSocket), back-pressure, реактивных источников (R2DBC, reactive Kafka) и когда вся цепочка уже реактивна. Для новых проектов без стриминга — MVC + VT как дефолт.",
+    "explanation": "## Spring WebFlux vs MVC + Virtual Threads\n\nС выходом Java 21 (GA Virtual Threads) этот вопрос стал топовым в Spring-собесах 2025–2026.\n\n### MVC + Virtual Threads (рекомендуется для большинства)\n\n```java\n@Bean\npublic TomcatProtocolHandlerCustomizer<?> protocolHandlerVirtualThreadExecutorCustomizer() {\n    return protocolHandler -> {\n        protocolHandler.setExecutor(Executors.newVirtualThreadPerTaskExecutor());\n    };\n}\n// Или через application.properties:\n// spring.threads.virtual.enabled=true (Spring Boot 3.2+)\n```\n\n**Преимущества:**\n- Привычный императивный код, читаемые стек-трейсы\n- Работает с JDBC, JPA, существующими библиотеками\n- ThreadLocal, @Transactional без изменений\n- До ~1M concurrent I/O-запросов\n\n### WebFlux: когда необходим\n\n```java\n@GetMapping(value = \"/stream\", produces = MediaType.TEXT_EVENT_STREAM_VALUE)\nFlux<String> streamEvents() {\n    return Flux.interval(Duration.ofSeconds(1))\n        .map(i -> \"event-\" + i);\n}\n```\n\n**Выбирайте WebFlux когда:**\n- Server-Sent Events или WebSocket стриминг\n- Back-pressure: потребитель медленнее производителя\n- Вся цепочка реактивна (R2DBC + reactive Kafka + WebClient)\n- Нужна интеграция с Project Reactor операторами\n\n### Антипаттерн: смешивать\n\n```java\n// ПЛОХО: блокирующий вызов внутри WebFlux\n@GetMapping(\"/data\")\nMono<Data> getData() {\n    return Mono.fromCallable(() -> jdbcRepo.findById(id)) // блокирует event loop!\n        .subscribeOn(Schedulers.boundedElastic()); // workaround — некрасиво\n}\n// ЛУЧШЕ: для JDBC просто используйте MVC + Virtual Threads\n```\n\n### Итог 2025–2026\n\nSpring команда рекомендует: новые проекты без стриминга → MVC + VT. Переходить с WebFlux на MVC если нет стриминга и команда страдает от reactive complexity.",
+    "options": [],
+    "tags": ["spring", "webflux", "virtual-threads", "java21", "reactive"],
+    "followUps": [
+      {
+        "question": "Что такое R2DBC и когда он нужен?",
+        "answer": "R2DBC (Reactive Relational Database Connectivity) — реактивный драйвер для реляционных БД, позволяющий выполнять SQL без блокировки event loop. Нужен только в полностью реактивном стеке на WebFlux: если используете обычный JDBC с Virtual Threads — R2DBC не нужен и добавляет сложность без выигрыша. Поддерживается PostgreSQL, MySQL, H2; не все БД имеют production-ready R2DBC драйверы."
+      },
+      {
+        "question": "Как работает back-pressure в WebFlux?",
+        "answer": "Back-pressure — механизм, позволяющий потребителю сигнализировать производителю о скорости потребления. В WebFlux реализован через Reactive Streams протокол: subscriber запрашивает N элементов через request(N), publisher отправляет не больше. Это предотвращает OOM при медленном потребителе. Spring MVC + Virtual Threads back-pressure не поддерживает — при перегрузке растёт очередь VT."
+      }
+    ]
+  }
+]

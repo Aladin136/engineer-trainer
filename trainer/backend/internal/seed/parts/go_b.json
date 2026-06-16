@@ -1,0 +1,288 @@
+[
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Что такое zero value в Go и как принцип 'zero value should be useful' влияет на дизайн API? Приведи примеры.",
+    "referenceAnswer": "Каждый тип в Go инициализируется zero value без явного присваивания: bool=false, int=0, string=\"\", pointer=nil, slice=nil, map=nil, interface=nil, struct — все поля zero value. Принцип: zero value типа должен быть пригоден к использованию без инициализации. Примеры: sync.Mutex — готов к использованию, bytes.Buffer — пригоден сразу, sync.WaitGroup. Это контрастирует с Java, где объекты требуют new, а примитивы имеют zero value только как поля класса (локальные переменные — ошибка компиляции без инициализации).",
+    "explanation": "## Zero value в Go\n\n| Тип | Zero Value |\n|-----|---|\n| bool | false |\n| int, float64 | 0 |\n| string | \"\" |\n| pointer, slice, map, chan, interface | nil |\n| struct | все поля — zero values |\n\n**Useful zero value — дизайн-паттерн:**\n```go\n// Без вызова конструктора!\nvar mu sync.Mutex   // готов к использованию\nmu.Lock()\n\nvar buf bytes.Buffer // пустой буфер\nbuf.WriteString(\"hello\")\n\nvar wg sync.WaitGroup // готов\nwg.Add(1)\n```\n\n**Nil slice vs empty slice:**\n```go\nvar ns []int        // nil slice — len=0, cap=0\nes := []int{}       // empty slice — len=0, cap=0\n\nlen(ns) == 0        // true\nlen(es) == 0        // true\nns == nil           // true\nes == nil           // false!\njson.Marshal(ns)    // null\njson.Marshal(es)    // []\n```\n\n**Отличие от Java:** локальные переменные в Java require explicit initialization. В Go всегда zero value — нет NullPointerException от неинициализированного примитива.",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как zero value влияет на JSON маршалинг nil slice vs empty slice?",
+        "answer": "`json.Marshal(nilSlice)` → `null`. `json.Marshal(emptySlice)` → `[]`. Это важно в API: если клиент ожидает массив, возвращать nil slice неправильно. Паттерн: `items := make([]Item, 0)` в конструкторе или при старте — гарантирует `[]` вместо `null`. Для conditional: `if items == nil { items = []Item{} }` перед ответом. Тег `omitempty` пропустит поле если slice nil или пуст."
+      },
+      {
+        "question": "Почему sync.Mutex нельзя копировать и как это связано с zero value?",
+        "answer": "sync.Mutex хранит internal state (lockState, sema). При копировании создаётся новый mutex с тем же state — если оригинал был залочен, копия тоже 'считает' себя залоченной, но goroutine её не разблокирует. Zero value Mutex (все поля=0) означает 'не залочен'. `go vet` с `copylocks` анализатором детектирует передачу Mutex по значению в функцию или return."
+      }
+    ],
+    "tags": ["zero-value", "design", "api", "java-diff"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой вывод даст следующий код?\n```go\nfor i := 0; i < 3; i++ {\n    go func() {\n        fmt.Println(i)\n    }()\n}\ntime.Sleep(time.Second)\n```\n(Go версии до 1.22)",
+    "referenceAnswer": "Все горутины захватывают ссылку на одну переменную i. К моменту выполнения горутин цикл завершается, i==3. Все три горутины выводят 3.",
+    "explanation": "## Closure capture в goroutines\n\n**Классическая ловушка Go (до 1.22):**\n```go\nfor i := 0; i < 3; i++ {\n    go func() {\n        fmt.Println(i) // захватывает ССЫЛКУ на i\n    }()\n}\n// Все goroutines видят i==3 (значение после цикла)\n// Вывод: 3 3 3 (в произвольном порядке)\n```\n\n**Исправления (до Go 1.22):**\n```go\n// 1. Shadow переменная\nfor i := 0; i < 3; i++ {\n    i := i // новая переменная для каждой итерации\n    go func() { fmt.Println(i) }()\n}\n\n// 2. Передача как аргумент\nfor i := 0; i < 3; i++ {\n    go func(val int) {\n        fmt.Println(val) // копия в момент запуска\n    }(i)\n}\n```\n\n**Go 1.22+:** переменная цикла `for` создаётся per-iteration → проблема решена на уровне языка. Вывод 0,1,2 (в произвольном порядке).\n\n**Отличие от Java:** Java lambda capture требует effectively final — компилятор не позволит захватить изменяемую переменную, что предотвращает эту ловушку.",
+    "options": [
+      { "id": "cl_a1", "text": "0, 1, 2 (в случайном порядке)", "correct": false },
+      { "id": "cl_a2", "text": "3, 3, 3", "correct": true },
+      { "id": "cl_a3", "text": "Ошибка компиляции — нельзя захватить изменяемую переменную", "correct": false },
+      { "id": "cl_a4", "text": "Результат непредсказуем из-за data race", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что изменилось в Go 1.22 с переменными цикла?",
+        "answer": "В Go 1.22 каждая итерация `for` создаёт новую переменную цикла вместо переиспользования одной. Это устраняет классическую closure capture ловушку без изменения кода. Поведение активируется для модулей с `go 1.22` в go.mod. Это breaking change: код, зависящий от old behavior (e.g., намеренно захватывающий последнее значение), изменит поведение. `go fix` инструмент помогает обнаружить затронутые места."
+      }
+    ],
+    "tags": ["closures", "goroutines", "gotchas", "java-diff"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни panic и recover в Go. Когда panic уместна? Как реализовать recover middleware для HTTP-сервера?",
+    "referenceAnswer": "Panic — механизм для нарушений инварианта (программных ошибок), не для ожидаемых ошибок. Уместна: нарушение предусловий конструктора, unreachable code, инициализация с MustCompile. Recover работает только в defer. HTTP-middleware: defer в handler с recover перехватывает panic, логирует stack trace, возвращает 500. Паттерн: panic внутри пакета + recover на границе + конвертация в error. В Java unchecked RuntimeException vs checked Exception — аналогия: panic = Error/RuntimeException, error = checked Exception.",
+    "explanation": "## panic и recover в Go\n\n**Когда panic уместна:**\n```go\n// 1. Инварианты конструктора\nfunc NewServer(port int) *Server {\n    if port <= 0 || port > 65535 {\n        panic(fmt.Sprintf(\"invalid port: %d\", port))\n    }\n    return &Server{port: port}\n}\n\n// 2. Must-функции при инициализации\nvar re = regexp.MustCompile(`^\\d+$`) // паника только если regex неверный\n\n// 3. Unreachable\ndefault:\n    panic(fmt.Sprintf(\"unknown direction: %v\", direction))\n```\n\n**Recovery middleware:**\n```go\nfunc RecoveryMiddleware(next http.Handler) http.Handler {\n    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n        defer func() {\n            if rec := recover(); rec != nil {\n                log.Printf(\"panic: %v\\n%s\", rec, debug.Stack())\n                http.Error(w, \"Internal Server Error\", 500)\n            }\n        }()\n        next.ServeHTTP(w, r)\n    })\n}\n```\n\n**Паттерн: panic → error на границе пакета:**\n```go\nfunc safeRun(f func()) (err error) {\n    defer func() {\n        if r := recover(); r != nil {\n            err = fmt.Errorf(\"panic: %v\", r)\n        }\n    }()\n    f()\n    return\n}\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Почему recover работает только в defer?",
+        "answer": "Recover перехватывает панику, распространяющуюся по стеку вызовов. Defer выполняется при 'раскрутке' стека (stack unwinding) — в этот момент паника ещё активна и её можно перехватить. Если вызвать recover() не в defer (в обычном коде), паника уже завершила выполнение функции — recover() вернёт nil. Это гарантирует, что recover работает только в специально выделенных точках cleanup."
+      },
+      {
+        "question": "Как передать панику через границу goroutine?",
+        "answer": "Паника в goroutine не может быть перехвачена в другой goroutine — она завершит программу. Решение: каждая goroutine должна иметь свой defer+recover. Для возврата ошибки из goroutine используй channel: `errCh := make(chan error, 1); go func() { defer func() { if r := recover(); r != nil { errCh <- fmt.Errorf(\"%v\", r) } }(); doWork(); errCh <- nil }()`. Пакет `golang.org/x/sync/errgroup` не перехватывает паники — делай это явно."
+      }
+    ],
+    "tags": ["panic", "recover", "error-handling", "http", "java-diff"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Что такое GCShape stenciling в реализации generics Go и чем это отличается от type erasure в Java?",
+    "referenceAnswer": "GCShape stenciling: Go генерирует одну реализацию для типов с одинаковым GC shape (pointer-based vs value). Java стирает тип до Object в bytecode — один код для всех. Go имеет реальные типы в рантайме.",
+    "explanation": "## Generics: Go GCShape vs Java Type Erasure\n\n**Java Type Erasure:**\n```java\n// Компилируется в\nList<Integer> → List (Object)\nList<String>  → List (Object)\n// Нельзя: new T[], instanceof T, T.class\n// Integer boxing обязателен для primitives\n```\n\n**Go GCShape Stenciling:**\n- Компилятор группирует типы по GC shape (размер + указатели)\n- Pointer types → одна реализация с `unsafe.Pointer`\n- Value types → отдельные реализации для разных размеров\n\n```go\nfunc Min[T constraints.Ordered](a, b T) T {\n    if a < b { return a }\n    return b\n}\n\n// Компилятор может создать отдельные specializations:\nMin[int]    // ints — одна реализация\nMin[string] // strings — другая\nMin[*Foo]   // все pointers → одна (через unsafe.Pointer)\n```\n\n**Последствия:**\n- Go: `Stack[int]` реально хранит int (не interface{})\n- Java: `Stack<Integer>` хранит Object, boxing обязателен\n- Go: нет runtime type erasure — generics «реальны»\n- Go: нельзя делать `new T()` в generic функции (пока)\n\n**Отличие от Java:** Java wildcard (`? extends T`) нет в Go — только explicit constraints.",
+    "options": [
+      { "id": "gs_a1", "text": "Go стирает тип до interface{} как Java до Object", "correct": false },
+      { "id": "gs_a2", "text": "Go генерирует shared реализацию по GC shape; Java стирает тип до Object", "correct": true },
+      { "id": "gs_a3", "text": "Go генерирует отдельный код для каждого конкретного типа (полная специализация)", "correct": false },
+      { "id": "gs_a4", "text": "Go generics работают только через reflection в рантайме", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Почему в Go нельзя сделать generic метод (только generic функцию или generic тип)?",
+        "answer": "Ограничение дизайна Go generics: methods не могут иметь дополнительные type parameters помимо тех, что у типа. `func (t *Tree[T]) Map[U any](f func(T) U) *Tree[U]` — синтаксическая ошибка. Это ограничение связано с GCShape stenciling — реализация метода определяется при создании типа. Обходной путь: package-level generic functions: `func Map[T, U any](tree *Tree[T], f func(T) U) *Tree[U]`."
+      }
+    ],
+    "tags": ["generics", "runtime", "java-diff", "compiler"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни как работает encoding/json в Go: отражение, производительность, кастомный маршалинг. Что быстрее стандартного json пакета?",
+    "referenceAnswer": "encoding/json использует reflection для обхода структур, читает struct tags (json:\"name,omitempty\"). Маршалинг: struct → map fields через reflect → json bytes. Кастомный: реализовать MarshalJSON() / UnmarshalJSON() методы. Медленно из-за reflection. Альтернативы: github.com/json-iterator/go (совместим с API, быстрее через code gen), github.com/bytedance/sonic (SIMD на x86), github.com/goccy/go-json. json.RawMessage для отложенного decode. Streaming через json.NewEncoder/Decoder для больших данных. В Java Jackson аналогично uses reflection + annotation processing.",
+    "explanation": "## encoding/json: детали и оптимизации\n\n**Struct tags:**\n```go\ntype User struct {\n    ID       int       `json:\"id\"`\n    Name     string    `json:\"name\"`\n    Email    string    `json:\"email,omitempty\"` // пропускать если пустое\n    Password string    `json:\"-\"`              // всегда игнорировать\n    Score    float64   `json:\"score,string\"`   // как строка в JSON\n}\n```\n\n**Кастомный маршалинг:**\n```go\ntype MyTime struct{ time.Time }\n\nfunc (t MyTime) MarshalJSON() ([]byte, error) {\n    return json.Marshal(t.Format(\"2006-01-02\"))\n}\n\nfunc (t *MyTime) UnmarshalJSON(data []byte) error {\n    var s string\n    if err := json.Unmarshal(data, &s); err != nil { return err }\n    parsed, err := time.Parse(\"2006-01-02\", s)\n    if err != nil { return err }\n    t.Time = parsed\n    return nil\n}\n```\n\n**Streaming для больших ответов:**\n```go\nenc := json.NewEncoder(w)\nenc.SetEscapeHTML(false) // не экранировать < > &\nfor _, item := range items {\n    if err := enc.Encode(item); err != nil { break }\n}\n```\n\n**Производительность (приблизительно):**\n`sonic` > `go-json` > `json-iterator` > `encoding/json`",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что происходит с nil slice и empty slice при JSON маршалинге?",
+        "answer": "`json.Marshal(nil slice)` → `null`. `json.Marshal([]int{})` → `[]`. `omitempty` пропускает поле при nil slice и при empty slice одинаково. Если API должен всегда возвращать массив, инициализируй `items := make([]Item, 0)` — гарантирует `[]`. Для декодирования: `json.Unmarshal([]byte(\"null\"), &slice)` устанавливает slice в nil; `[]` оставляет как empty slice."
+      },
+      {
+        "question": "Как безопасно декодировать JSON из недоверенного input?",
+        "answer": "Ограничить размер тела: `http.MaxBytesReader(w, r.Body, maxBytes)` перед Decode. Использовать `json.NewDecoder(r.Body).DisallowUnknownFields()` — паникует на неизвестных полях (строгий режим). Validate decoded структуру через библиотеку типа `github.com/go-playground/validator`. Устанавливать таймауты на чтение тела (`ReadTimeout` у server). Для особо критичных случаев — json schema validation."
+      }
+    ],
+    "tags": ["json", "serialization", "performance", "reflection"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой механизм Go правильно использовать для ограничения количества одновременных горутин (bounded parallelism)?",
+    "referenceAnswer": "Buffered channel как semaphore: make(chan struct{}, N). Отправка перед запуском (acquire), receive после завершения (release). Или golang.org/x/sync/semaphore.Weighted.",
+    "explanation": "## Bounded parallelism: Semaphore через channel\n\n```go\n// Semaphore через buffered channel\ntype Semaphore chan struct{}\n\nfunc NewSemaphore(n int) Semaphore {\n    return make(chan struct{}, n)\n}\n\nfunc (s Semaphore) Acquire(ctx context.Context) error {\n    select {\n    case s <- struct{}{}: // занять слот\n        return nil\n    case <-ctx.Done():\n        return ctx.Err()\n    }\n}\n\nfunc (s Semaphore) Release() { <-s } // освободить слот\n\n// Использование\nsem := NewSemaphore(5) // максимум 5 параллельных\nfor _, url := range urls {\n    if err := sem.Acquire(ctx); err != nil { break }\n    go func(u string) {\n        defer sem.Release()\n        fetch(u)\n    }(url)\n}\n```\n\n**Альтернатива: errgroup с SetLimit (golang.org/x/sync@v0.3+):**\n```go\ng, ctx := errgroup.WithContext(context.Background())\ng.SetLimit(5) // максимум 5 одновременных\nfor _, url := range urls {\n    url := url\n    g.Go(func() error { return fetch(ctx, url) })\n}\nerr := g.Wait()\n```\n\n**Отличие от Java:** Java `ThreadPoolExecutor` с fixed pool или `Semaphore`. Go подход — легковесен, без thread pool overhead.",
+    "options": [
+      { "id": "bp_a1", "text": "sync.WaitGroup с ограничением через счётчик", "correct": false },
+      { "id": "bp_a2", "text": "Buffered channel как semaphore: `make(chan struct{}, N)`", "correct": true },
+      { "id": "bp_a3", "text": "GOMAXPROCS ограничивает параллелизм автоматически", "correct": false },
+      { "id": "bp_a4", "text": "runtime.LockOSThread для ограничения числа потоков", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Чем errgroup отличается от WaitGroup?",
+        "answer": "`errgroup.Group` — обёртка над WaitGroup с propagation первой ошибки и интеграцией context: `g.Go(func() error {...})` запускает goroutine, `g.Wait()` ждёт всех и возвращает первую non-nil ошибку. При ошибке context отменяется (если создан через `errgroup.WithContext`). WaitGroup не знает об ошибках — нужен отдельный механизм сбора. `errgroup.SetLimit(N)` (v0.3+) реализует bounded parallelism из коробки."
+      }
+    ],
+    "tags": ["concurrency", "goroutines", "patterns", "semaphore"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как правильно профилировать Go-приложение в production? Опиши инструменты, типы профилей и процесс анализа узкого места.",
+    "referenceAnswer": "pprof — основной инструмент. В production: HTTP endpoint `import _ \"net/http/pprof\"` на отдельном порту. Типы профилей: cpu (где CPU тратит время), heap (аллокации), goroutine (все горутины), mutex (contention), block (blocking operations), trace (детальный timeline). Workflow: CPU профиль 30с → go tool pprof -http :8081 → flamegraph → найти hotspot (широкий блок без широких дочерних) → benchmark → оптимизация → benchstat для сравнения. Continuous profiling в production: Pyroscope (Grafana). В Java: JProfiler/YourKit аналогичны но дороже и сложнее в production.",
+    "explanation": "## pprof: production profiling\n\n**Подключение:**\n```go\nimport _ \"net/http/pprof\"\n\n// Отдельный debug-сервер (не expose в prod!)\ngo func() {\n    log.Println(http.ListenAndServe(\":6060\", nil))\n}()\n```\n\n**Снятие профилей:**\n```bash\n# CPU на 30 секунд\ngo tool pprof http://localhost:6060/debug/pprof/profile?seconds=30\n\n# Heap (live objects)\ngo tool pprof http://localhost:6060/debug/pprof/heap\n\n# Все горутины (найти leak)\ncurl localhost:6060/debug/pprof/goroutine?debug=2\n\n# Визуализация в браузере\ngo tool pprof -http=:8081 http://localhost:6060/debug/pprof/heap\n```\n\n**Интерпретация flamegraph:**\n- Широкий блок = много времени в функции\n- Hotspot = широкий без широких дочерних (сама функция тратит CPU)\n- «Flat» plateau = много аллокаций в конкретном месте\n\n**Continuous profiling:**\n```go\npyroscope.Start(pyroscope.Config{\n    ApplicationName: \"myservice\",\n    ServerAddress:   \"http://pyroscope:4040\",\n    ProfileTypes: []pyroscope.ProfileType{\n        pyroscope.ProfileCPU,\n        pyroscope.ProfileInuseSpace,\n    },\n})\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что такое flat vs cumulative time в pprof?",
+        "answer": "Flat time — время, которое функция тратит сама (без callees). Cumulative time — total время включая всё, что эта функция вызывает. В pprof `top10` по умолчанию сортирует по flat. `top10 -cum` — по cumulative. Hotspot имеет высокий flat. Entry point функции (main, handler) имеет высокий cumulative но низкий flat. Для оптимизации ищи высокий flat — это реальная работа, а не просто 'организационная' функция."
+      },
+      {
+        "question": "Как профилировать без добавления HTTP endpoint (в batch job)?",
+        "answer": "Для batch jobs или CLI: `runtime/pprof` напрямую. `pprof.StartCPUProfile(f); defer pprof.StopCPUProfile()` — запись CPU профиля в файл. `pprof.WriteHeapProfile(f)` — heap snapshot. В тестах: `go test -bench=. -cpuprofile=cpu.prof -memprofile=mem.prof` создаёт профили автоматически. Затем `go tool pprof cpu.prof` для анализа offline."
+      }
+    ],
+    "tags": ["performance", "profiling", "pprof", "observability"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Объясни систему модулей Go: go.mod, go.sum, minimal version selection (MVS). Как это отличается от Maven dependency resolution?",
+    "referenceAnswer": "Go modules: go.mod содержит минимальные требования к версиям, go.sum — cryptographic hashes для воспроизводимости. MVS: Go всегда выбирает минимальную версию, удовлетворяющую всем требованиям в графе зависимостей — детерминированный, нет diamond dependency конфликтов. Maven 'nearest wins': берёт ближайшую по графу зависимость, что может привести к несовместимым транзитивным версиям. Go MVS — предсказуемее. Major version > 1 меняет import path (v2 = другой модуль). go mod tidy синхронизирует go.mod с реальным использованием.",
+    "explanation": "## Go Modules и MVS\n\n**go.mod:**\n```\nmodule github.com/myorg/myservice\ngo 1.22\n\nrequire (\n    github.com/gin-gonic/gin v1.9.1\n    golang.org/x/sync v0.6.0\n)\n```\n\n**MVS — Minimal Version Selection:**\n```\nA требует B v1.2, C v1.0\nC требует B v1.3\n→ Go выбирает B v1.3 (минимальная, удовлетворяющая ВСЕМ)\n```\n\n**Vs Maven:**\n```\nMaven nearest wins:\nA → B v1.2 (depth 1)\nA → C → B v1.3 (depth 2)\n→ Maven выбирает B v1.2! (ближе)\n→ C может сломаться!\n```\n\n**Major versions:**\n```go\n// v2+ — другой import path\nimport \"github.com/myorg/lib/v2\"\n// Можно иметь v1 и v2 одновременно в одном бинаре\n```\n\n**Ключевые команды:**\n```bash\ngo mod tidy       # синхронизация с кодом\ngo get pkg@latest # обновление\ngo list -m all    # все зависимости\ngo mod why pkg    # почему зависимость нужна\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как настроить GOPRIVATE для приватных репозиториев?",
+        "answer": "`GOPRIVATE=github.com/myorg/*` — сокращение для `GONOSUMDB` + `GONOPROXY`. Приватные модули не проходят через sum.golang.org (checksum database) и не скачиваются через proxy.golang.org. Аутентификация: через `.netrc` или `git config url.\"https://token@github.com/\".insteadOf \"https://github.com/\"`. В Docker: передавать `--build-arg GOPRIVATE` и `--secret id=netrc,src=$HOME/.netrc` для безопасной передачи credentials."
+      },
+      {
+        "question": "Что такое retract directive в go.mod?",
+        "answer": "`retract v1.2.0` в go.mod сигнализирует: эта версия имеет серьёзную проблему, не используй её. `go get` и `go list` предупреждают пользователей. Используется когда версия уже опубликована с багом или уязвимостью. Не удаляет версию из proxy (это невозможно), но предупреждает. Пользователи с `require v1.2.0` получат предупреждение и могут обновиться. Автор добавляет retract в patch или minor release."
+      }
+    ],
+    "tags": ["modules", "dependency-management", "java-diff", "go-modules"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "architect",
+    "type": "mcq",
+    "prompt": "Как правильно реализовать graceful shutdown для Go HTTP-сервиса, работающего в Kubernetes?",
+    "referenceAnswer": "signal.NotifyContext + server.Shutdown(ctx) с таймаутом. Readiness probe возвращает 503 сразу при SIGTERM. Учитывать задержку kube-proxy (sleep или readiness). terminationGracePeriodSeconds > shutdown timeout.",
+    "explanation": "## Graceful Shutdown в Kubernetes\n\n```go\nfunc main() {\n    ctx, stop := signal.NotifyContext(\n        context.Background(),\n        syscall.SIGTERM, syscall.SIGINT)\n    defer stop()\n\n    srv := &http.Server{Addr: \":8080\", Handler: handler}\n\n    go func() {\n        if err := srv.ListenAndServe(); err != http.ErrServerClosed {\n            log.Fatal(err)\n        }\n    }()\n\n    <-ctx.Done() // ждём SIGTERM\n    stop()       // reset signal handling\n\n    // Даём kube-proxy время обновить endpoints\n    time.Sleep(5 * time.Second)\n\n    shutdownCtx, cancel := context.WithTimeout(\n        context.Background(), 25*time.Second)\n    defer cancel()\n\n    if err := srv.Shutdown(shutdownCtx); err != nil {\n        log.Printf(\"shutdown: %v\", err)\n        srv.Close()\n    }\n}\n```\n\n**Kubernetes flow:**\n```\n1. Pod получает SIGTERM\n2. Readiness → 503 (traffic stops)\n3. kube-proxy обновляет rules (~2-5s задержка)\n4. sleep 5s (или preStop hook)\n5. Shutdown(25s timeout)\n6. terminationGracePeriodSeconds = 30s\n```\n\n**Почему sleep важен:** kube-proxy обновляет iptables с задержкой. Без sleep новые запросы приходят на shutting-down pod.",
+    "options": [
+      { "id": "gs2_a1", "text": "Вызвать srv.Close() сразу при получении SIGTERM", "correct": false },
+      { "id": "gs2_a2", "text": "signal.NotifyContext + Shutdown с таймаутом + учёт задержки kube-proxy", "correct": true },
+      { "id": "gs2_a3", "text": "Kubernetes сам управляет graceful shutdown, Go ничего делать не нужно", "correct": false },
+      { "id": "gs2_a4", "text": "Перехватить SIGTERM через os.Signal channel и немедленно завершить", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Что делает server.Shutdown() с in-flight запросами?",
+        "answer": "`Shutdown()` прекращает принимать новые соединения (Listener закрывается). Активные запросы (in-flight) продолжают выполняться до завершения или истечения context timeout. Keep-alive соединения без активных запросов закрываются немедленно. Если timeout истёк — Shutdown() возвращает `context.DeadlineExceeded`, текущие запросы прерываются. После этого нужно вызвать `srv.Close()` для принудительного закрытия оставшихся соединений."
+      }
+    ],
+    "tags": ["http", "kubernetes", "reliability", "shutdown"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "self",
+    "prompt": "Как работает embedding интерфейсов в структуры в Go? Когда это паттерн, а когда антипаттерн?",
+    "referenceAnswer": "Embedding интерфейса в struct: тип становится реализатором интерфейса через promoted методы. Если поле nil — паника при вызове. Паттерны: частичная реализация в тестах (мокнуть только нужные методы), расширение стандартных типов (wrapping ResponseWriter), partial embedding для библиотечных типов. Антипаттерн: embedding интерфейса вместо конкретного поля только ради 'наследования' — скрытая зависимость от конкретного типа, runtime panic вместо compile-time error. Embedding структуры — delegation/mixin, не inheritance.",
+    "explanation": "## Embedding интерфейсов в структуры\n\n**Паттерн 1: Частичная реализация в тестах**\n```go\ntype UserRepository interface {\n    FindByID(id int) (*User, error)\n    Create(u *User) error\n    Delete(id int) error\n    // ...ещё 5 методов\n}\n\n// Мок только нужного метода\ntype mockRepo struct {\n    UserRepository // embedded — остальные паникуют если вызвать\n}\nfunc (m *mockRepo) FindByID(id int) (*User, error) {\n    return &User{ID: id}, nil\n}\n// Не нужно реализовывать все 8 методов!\n```\n\n**Паттерн 2: Wrapping с promotion**\n```go\ntype LoggedDB struct {\n    DB      // embedded interface — все методы promoted\n    logger *slog.Logger\n}\n\n// Переопределяем только Query\nfunc (l *LoggedDB) Query(sql string) (*Rows, error) {\n    start := time.Now()\n    rows, err := l.DB.Query(sql) // вызов оригинала\n    l.logger.Info(\"query\", \"sql\", sql, \"dur\", time.Since(start))\n    return rows, err\n}\n// Exec, Begin, etc. — автоматически из embedded DB\n```\n\n**Антипаттерн:**\n```go\n// НЕ embedding ради «наследования»\ntype ConcreteRepo struct {\n    UserRepository // hidden dependency, runtime panic если nil\n}\n// ЛУЧШЕ: явное поле\ntype ConcreteRepo struct {\n    db *sql.DB // явная, понятная зависимость\n}\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Что произойдёт при конфликте имён promoted методов?",
+        "answer": "При конфликте имён между двумя embedded типами promoted метод 'тонет' — недоступен напрямую. Нужно явно обращаться через имя поля: `obj.EmbeddedType.Method()`. Если конфликт между embedded и собственным методом структуры — собственный метод выигрывает (shadowing). Это не ошибка компиляции, поэтому важно знать о приоритетах: собственные методы > первый уровень embedding > более глубокие."
+      },
+      {
+        "question": "Как embedding взаимодействует с JSON маршалингом?",
+        "answer": "Embedded struct fields автоматически 'поднимаются' на уровень внешней структуры при JSON сериализации. `type Timestamped struct { CreatedAt time.Time }; type User struct { Timestamped; Name string }` — JSON будет `{\"CreatedAt\":...,\"Name\":...}` (не nested). Для nested поведения нужно именованное поле `Ts Timestamped`. Embedding pointer (`*Timestamped`) работает так же, но поле может быть nil — `omitempty` tag не помогает (struct всегда non-nil value по JSON правилам)."
+      }
+    ],
+    "tags": ["embedding", "interfaces", "patterns", "java-diff"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как реализовать наблюдаемость (observability) в Go-сервисе? Опиши три столпа: logs, metrics, traces и их интеграцию.",
+    "referenceAnswer": "Логи: slog (Go 1.21) — structured JSON logging, context propagation для trace_id. Метрики: Prometheus client_golang — Counter, Histogram, Gauge; HTTP endpoint /metrics; стандартные go runtime метрики из promhttp.Handler(). Трейсы: OpenTelemetry SDK — otel.Tracer(), span.SetAttributes(), span.RecordError(); export в Jaeger/Tempo. Интеграция: из context достаём trace_id и добавляем в каждый log entry. Middleware автоматически создаёт span для каждого HTTP запроса и записывает метрики. В Java Spring Boot Actuator + Micrometer аналог, но более automagic.",
+    "explanation": "## Observability: три столпа в Go\n\n**1. Structured Logging (slog Go 1.21+):**\n```go\nlogger := slog.New(slog.NewJSONHandler(os.Stdout, nil))\nslog.SetDefault(logger)\n\n// В handler: добавить trace_id из context\nfunc handler(w http.ResponseWriter, r *http.Request) {\n    traceID := trace.SpanFromContext(r.Context()).SpanContext().TraceID()\n    slog.InfoContext(r.Context(), \"request received\",\n        \"trace_id\", traceID,\n        \"user_id\", getUserID(r),\n    )\n}\n```\n\n**2. Metrics (Prometheus):**\n```go\nvar httpDuration = prometheus.NewHistogramVec(\n    prometheus.HistogramOpts{\n        Name:    \"http_request_duration_seconds\",\n        Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5},\n    },\n    []string{\"method\", \"path\", \"status\"},\n)\n\n// Middleware\nfunc MetricsMiddleware(next http.Handler) http.Handler {\n    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {\n        start := time.Now()\n        wrapped := &responseWriter{ResponseWriter: w, statusCode: 200}\n        next.ServeHTTP(wrapped, r)\n        httpDuration.WithLabelValues(\n            r.Method, r.URL.Path,\n            strconv.Itoa(wrapped.statusCode),\n        ).Observe(time.Since(start).Seconds())\n    })\n}\n```\n\n**3. Traces (OpenTelemetry):**\n```go\nctx, span := otel.Tracer(\"my-service\").Start(ctx, \"operation\")\ndefer span.End()\nspan.SetAttributes(attribute.String(\"user.id\", userID))\nif err != nil { span.RecordError(err) }\n```",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как связать logs и traces через context?",
+        "answer": "Добавить trace_id и span_id в каждую log запись через slog с кастомным Handler или middleware. Из context: `span := trace.SpanFromContext(ctx); sc := span.SpanContext(); traceID = sc.TraceID().String()`. В Grafana: Loki + Tempo интеграция позволяет перейти из лога в трейс по trace_id. OpenTelemetry предоставляет `otellogr` для автоматической инъекции trace context в логи."
+      },
+      {
+        "question": "Как настроить alerting на основе метрик в Prometheus?",
+        "answer": "Prometheus Alertmanager + PrometheusRule (в Kubernetes). Пример: `alert: HighErrorRate` с PromQL `rate(http_request_total{status=~\"5..\"}[5m]) / rate(http_request_total[5m]) > 0.01` (>1% ошибок за 5 мин). SLO alerting: error budget burn rate — `sum(rate(error_requests[1h])) / sum(rate(total_requests[1h])) > (1 - SLO) * burn_rate`. Grafana позволяет строить SLO dashboards из histogram метрик."
+      }
+    ],
+    "tags": ["observability", "logging", "metrics", "tracing", "slog", "opentelemetry"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Что произойдёт при выполнении следующего кода?\n```go\nvar wg sync.WaitGroup\nwg.Add(1)\ngo func() {\n    wg.Done()\n    wg.Done() // двойной Done\n}()\nwg.Wait()\n```",
+    "referenceAnswer": "Второй wg.Done() декрементирует counter ниже нуля — паника: sync: negative WaitGroup counter.",
+    "explanation": "## sync.WaitGroup: правила использования\n\n**Паника при отрицательном counter:**\n```go\nvar wg sync.WaitGroup\nwg.Add(1)\ngo func() {\n    wg.Done() // counter: 1→0\n    wg.Done() // counter: 0→-1 → panic!\n}()\nwg.Wait() // может не дождаться паники из goroutine\n```\n\n**Правила WaitGroup:**\n1. `Add(n)` вызывать **перед** запуском goroutine\n2. `Done()` — ровно один раз для каждого `Add(1)`\n3. Нельзя копировать WaitGroup (как Mutex)\n4. `Add` с отрицательным числом возможно, но опасно\n\n**Идиоматичный паттерн:**\n```go\nvar wg sync.WaitGroup\nfor _, item := range items {\n    wg.Add(1)           // Add ПЕРЕД go\n    item := item\n    go func() {\n        defer wg.Done() // defer гарантирует вызов\n        process(item)\n    }()\n}\nwg.Wait()\n```\n\n**Отличие от Java:** `CountDownLatch` не паникует при countDown ниже нуля — просто не открывает latch. Go WaitGroup более строга.",
+    "options": [
+      { "id": "wg_a1", "text": "Программа завершится нормально", "correct": false },
+      { "id": "wg_a2", "text": "Паника: sync: negative WaitGroup counter", "correct": true },
+      { "id": "wg_a3", "text": "Дедлок: wg.Wait() ждёт вечно", "correct": false },
+      { "id": "wg_a4", "text": "Второй Done() игнорируется", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Почему Add() нужно вызывать до go, а не внутри горутины?",
+        "answer": "Если `wg.Add(1)` вызван внутри goroutine, есть race condition: `wg.Wait()` может выполниться до того, как горутина запустится и вызовет `Add(1)`. Тогда Wait() увидит counter=0 и вернётся, не дождавшись результата. Вызов `Add(n)` до `go func(){}()` гарантирует, что counter уже увеличен в момент запуска горутины."
+      }
+    ],
+    "tags": ["sync", "waitgroup", "gotchas", "concurrency"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "architect",
+    "type": "self",
+    "prompt": "Как Go решает проблему dependency injection? Сравни явный wiring, functional options, google/wire и reflection-based DI. Когда что выбирать?",
+    "referenceAnswer": "Go предпочитает explicit wiring в main.go — видно все зависимости, нет магии. Functional options для гибкой конфигурации. google/wire — compile-time codegen DI: пишешь провайдеры и wire sets, wire генерирует wiring-код. Нет reflection в рантайме, compile-time ошибки. Reflection-based DI (uber-go/dig или fx) — аналог Spring, но в Go это антипаттерн для большинства случаев: скрывает зависимости, runtime errors, сложный дебаг. Правило: для небольших сервисов — явный wiring; для больших монолитов с десятками зависимостей — wire.",
+    "explanation": "## Dependency Injection в Go\n\n**1. Явный wiring (рекомендуется для большинства):**\n```go\nfunc main() {\n    cfg := config.Load()\n    db := postgres.Connect(cfg.DB)\n    cache := redis.Connect(cfg.Redis)\n\n    userRepo := repository.NewUser(db, cache)\n    userSvc  := service.NewUser(userRepo)\n    userH    := handler.NewUser(userSvc)\n\n    mux := http.NewServeMux()\n    userH.Register(mux)\n    // Все зависимости явно видны!\n}\n```\n\n**2. google/wire (для больших проектов):**\n```go\n// Провайдеры\nfunc NewUserService(r UserRepository) *UserService {\n    return &UserService{repo: r}\n}\n\n// wire.go\nvar UserSet = wire.NewSet(\n    NewUserRepository,\n    NewUserService,\n    NewUserHandler,\n)\n\n// wire generate → генерирует InitializeUserHandler() без reflection\n```\n\n**3. uber-go/fx (reflection-based):**\n```go\napp := fx.New(\n    fx.Provide(NewDB, NewUserRepo, NewUserService),\n    fx.Invoke(StartHTTP),\n)\n// Spring-like, но runtime errors и сложный trace\n```\n\n**Правило:** Go — explicit > magic. wire = compile-time codegen (OK). fx/dig = runtime reflection (только если явный wiring нереалистичен по масштабу).",
+    "options": [],
+    "followUps": [
+      {
+        "question": "Как избежать circular imports при DI в Go?",
+        "answer": "Circular imports в Go — compile error. Решение: определять интерфейс в пакете-потребителе, а не провайдере. `order` пакет определяет `PaymentProcessor` interface; `payment` пакет реализует его не импортируя `order`. Main.go wire: `order.NewService(payment.NewProcessor())` — только main знает об обоих пакетах. Альтернатива: отдельный `domain` пакет с интерфейсами без зависимостей — все имплементации и потребители зависят от domain."
+      },
+      {
+        "question": "Как тестировать код с DI без фреймворка?",
+        "answer": "Явные интерфейсы + ручные моки в тестах: `type mockRepo struct{ called []string }; func (m *mockRepo) FindByID(id int) (*User, error) { m.called = append(m.called, ...) }`. Передаём mock в конструктор: `svc := NewUserService(mockRepo)`. Для генерации моков — `mockery` (github.com/vektra/mockery) создаёт моки из интерфейсов. Это гораздо проще чем Mockito из Java, потому что Go не требует reflection для подмены."
+      }
+    ],
+    "tags": ["dependency-injection", "architecture", "java-diff", "wire"]
+  },
+  {
+    "directionSlug": "go",
+    "level": "senior",
+    "type": "mcq",
+    "prompt": "Какой из способов конкатенации строк в Go наиболее эффективен при сборке строки из N частей в цикле?",
+    "referenceAnswer": "strings.Builder — оптимально для цикла. Предаллокация через Builder.Grow устраняет реаллокации. += создаёт N промежуточных строк O(n²). bytes.Buffer аналогичен Builder но чуть тяжелее.",
+    "explanation": "## Конкатенация строк: сравнение методов\n\n**O(n²) — антипаттерн:**\n```go\nresult := \"\"\nfor _, s := range parts {\n    result += s // создаёт новую строку каждый раз!\n}\n```\n\n**strings.Builder — идиоматично:**\n```go\nvar sb strings.Builder\nsb.Grow(estimatedLen) // предаллокация — одна аллокация\nfor _, s := range parts {\n    sb.WriteString(s)\n}\nresult := sb.String() // одна копия в конце\n```\n\n**strings.Join — для фиксированных срезов:**\n```go\nresult := strings.Join(parts, \", \") // оптимально если уже []string\n```\n\n**fmt.Sprintf — только для форматирования:**\n```go\n// ОК для разовых вызовов\nmsg := fmt.Sprintf(\"user %d: %s\", id, name)\n// ПЛОХО в цикле — reflection overhead + allocations\n```\n\n**Сравнение производительности (1000 элементов):**\n- `+=`: ~1000 аллокаций, O(n²)\n- `strings.Builder`: 1-2 аллокации, O(n)\n- `strings.Join`: 1 аллокация, O(n)\n\n**Отличие от Java:** Java `StringBuilder` — прямой аналог `strings.Builder`. Java `+` в цикле компилятор иногда оптимизирует, Go — нет.",
+    "options": [
+      { "id": "sc_a1", "text": "Оператор += в цикле", "correct": false },
+      { "id": "sc_a2", "text": "strings.Builder с Grow", "correct": true },
+      { "id": "sc_a3", "text": "fmt.Sprintf в каждой итерации", "correct": false },
+      { "id": "sc_a4", "text": "[]byte с последующим string(buf) в конце", "correct": false }
+    ],
+    "followUps": [
+      {
+        "question": "Как конвертировать []byte в string без копирования?",
+        "answer": "Небезопасный способ (Go 1.20+): `unsafe.String(unsafe.SliceData(b), len(b))` создаёт string, указывающий на тот же backing array что и slice. Безопасен только если []byte не будет изменён пока жив string. Для HTTP: `w.Write([]byte(str))` — компилятор часто оптимизирует конвертацию без аллокации. В горячих путях с read-only bytes использование `unsafe` оправдано, но требует code review и комментария."
+      }
+    ],
+    "tags": ["strings", "performance", "memory", "java-diff"]
+  }
+]
